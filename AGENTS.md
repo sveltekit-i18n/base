@@ -554,6 +554,37 @@ repositories:
 
 ---
 
+## The cycle at a glance
+
+The sections below are the rules; this is the order they apply in.
+
+1. **Understand.** Fetch the current state of the code, the PRs, the issues
+   and CI rather than recalling it; ask about whatever is ambiguous. (§1)
+2. **Plan.** Propose a non-trivial change in chat and put it through the
+   design check. (§1, §4 step 1)
+3. **Branch** from an up-to-date `master`, or stack on the branch in flight.
+   (§7)
+4. **Develop locally:** the minimum, surgical change, a failing test first
+   for a bug, the docs it invalidates, then the build and the full suite.
+   (§2, §3, §9, §13, §4)
+5. **Show and ask.** Show the diff and the real test output; commit on
+   approval, one concern per commit. (§5, §6)
+6. **Push and open the PR**, with the real test results in its body. (§8)
+7. **Review**, performance included; each finding is blocking or a note.
+   (§4 step 3)
+8. **Fix** blocking findings red → green as fixups and review each round's
+   delta once its CI is green; fix notes in one batch; move findings outside
+   the PR to a stacked PR or an issue; take a place that keeps drawing
+   findings up the ladder. (§4 steps 5–6, §6, §3)
+9. **Run it in a real host** when the change meets what its tests only
+   simulate. (§4 step 7)
+10. **Wait for green**, and check that the PR's title and body still match
+    the diff. (§8)
+11. **Offer for merge** with each step's outcome; the user decides, and the
+    merge is pinned to the reviewed head. (§4)
+12. **Release** only when asked, from a plan the user approved. (§4
+    *Releases*)
+
 ## 1. Think before coding
 
 **Don't guess. Don't hide confusion. Surface tradeoffs.**
@@ -584,6 +615,12 @@ differently.**
 - Don't "improve" adjacent code/formatting unrelated to the task.
 - Don't refactor what isn't broken.
 - Remove only the imports/vars/types **your** change orphaned.
+- **A finding in the PR's own change belongs to that PR.** A defect the PR
+  introduces, or one its code is the first to reach, is fixed in that PR,
+  never moved to an issue or a follow-up. It leaves the PR only when it lies
+  in another package or repository, when its fix changes a published surface
+  or an invariant (which the user decides), or when `master` already has it
+  and its fix is larger than the PR; it then goes on as the next point says.
 - Notice unrelated dead code, a bug or a stale doc? Don't fix it in the same
   PR, and don't leave it in chat or in the PR's notes alone, where it ends
   with the PR. Once reproduced, a small fix that decides nothing gets a PR
@@ -632,9 +669,12 @@ green suite only proves what it tests. Every change goes through this cycle:
 3. **Review**, its scope picked by the change's risk and by the planned issues
    it touches or will meet. Each finding needs a concrete scenario (input →
    wrong output) and must survive independent skeptics trying to refute it.
-   Every round also reviews performance, at runtime and in the type checker,
-   against the base branch: what the change adds to a hot path (a `t`/`l`
-   call, a parse, a load, a rebuild of the tables, an effect re-run), what it
+   A finding that survives is **blocking** — a wrong result, a throw or state
+   that outlives a call, an unbounded cost (§11), a type that breaks a
+   consumer, a false statement in a document — or a **note**: anything else,
+   such as a missing test or a wording. Every round also reviews
+   performance, at runtime and in the type checker, against the base
+   branch: what the change adds to a hot path (a `t`/`l` call, a parse, a load, a rebuild of the tables, an effect re-run), what it
    retains and whether that stays bounded, what it adds to the bundle a
    consumer ships, and what its types cost the checker. A performance finding
    needs the same concrete scenario as a bug, measured by count (calls,
@@ -668,15 +708,15 @@ green suite only proves what it tests. Every change goes through this cycle:
    supports) or by reproducing it — never from memory.
 5. **Fix red → green** (§13), as fixups into the commit that introduced the
    defect (§6).
-6. **Review the fix.** A fix is new code: each round of fixups gets a review
-   of at least its own delta, and the rounds go on until one confirms
-   nothing. From the third round that still confirms something, the findings
-   are first read together: findings that keep coming back in one place or
-   of one kind mean the design is wrong there, so that part goes back to the
-   design check (step 1) and the cycle continues from its outcome, without
-   waiting on the user. The user is asked only when the redesign would change
-   what this file leaves to them: the public surface, the PR's scope or an
-   invariant. A round of fixups that touches only
+6. **Review the fix.** A fix is new code: each round of fixups for blocking
+   findings gets a review of at least its own delta, and the rounds go on
+   until one confirms nothing blocking. A round is reviewed only once every
+   CI run on its head has finished and passed. Notes are fixed in the same
+   PR, in one batch, and start no new round. From the third round that still
+   confirms something blocking, the findings are first read together:
+   findings that keep coming back in one place or of one kind mean the design
+   is wrong there, and that place goes up the ladder (*Where a finding is
+   settled*, below). A round of fixups that touches only
    prose (comments, JSDoc, docs, commit messages, the PR body) gets a
    self-check instead of another review round: the author checks each
    changed statement against the code, or reproduces it, on every version it
@@ -693,11 +733,33 @@ The user decides when a PR merges; the cycle decides when it is ready to ask.
 A PR is offered for merge only once the whole cycle has run on its final
 head: every step that applies is done, the last review round (or the
 self-check after a prose-only round) covered the last fix and confirmed
-nothing, and CI is green. The offer lists each step with its outcome — the
-design check, each review round and self-check and what it found, the
-real-host run (or why it does not apply), CI — so the user never has to ask
-whether a review ran. A step not run is named as not run, and the PR is not
-called ready until it has.
+nothing blocking, and CI is green. The offer lists each step with its
+outcome — the design check, each review round and self-check and what it
+found, the real-host run (or why it does not apply), CI — so the user never
+has to ask whether a review ran, along with any note left as it is, with the
+reason, and every issue the PR opened, with why it was not fixed in the PR.
+A step not run is named as not run, and the PR is not called ready until it
+has. A merge, once the user asks for it, is pinned to the head SHA the cycle
+last covered, so a later push cannot slip in.
+
+### Where a finding is settled
+
+- **Pin it first.** A blocking finding gets a test that reproduces it before
+  its fix (§13).
+- **No bends.** A fix does not emulate another host's quirk, model a
+  library's internals, need a paragraph to justify (§12), or guard more than
+  the code it guards. Such a fix goes up the ladder instead.
+- **The ladder.**
+  1. Fix it in place where the fix is clean — twice in one place at most.
+  2. Redesign the place on its third blocking finding, or when a fix would be
+     a bend: read all of its findings together and put two or three designs
+     through the design check (step 1), then continue the cycle from its
+     outcome, without waiting on the user.
+  3. Change the contract — the documented behaviour — when no design is
+     clean; the failed designs are the justification.
+
+  The user is asked only when a step would change what this file leaves to
+  them: the public surface, the PR's scope or an invariant.
 
 ### Releases
 
@@ -843,6 +905,10 @@ exactly, so a dependency released after it forces another release of it.
   Keep it narrowly scoped; link the stacked PRs and issues of its findings
   (§3) under `## Notes` rather than expanding silently. A stacked PR's body
   opens with the PR it stacks on (`Stacked on #N`).
+- **A PR of a single commit is the exception.** A single commit joins the
+  nearest open PR of the same repository on a related topic, as a commit of
+  its own, rather than getting a PR of its own — unless it is a finding's
+  fix (§3), which stacks. With no such PR open, it gets its own.
 - Title ≤ 70 chars, describes the overarching scope. Body: a short summary +
   what was tested (real results: build/test/audit), and the linked issue via
   closing keywords (`Closes #N` / `Fixes #N`) when one exists. An issue in
@@ -852,6 +918,11 @@ exactly, so a dependency released after it forces another release of it.
 - **Keep PR meta in lockstep with the branch.** After every push, re-check that
   the title, summary, test results, and "in/out of scope" still match the diff.
   Drift is a defect, not a follow-up.
+- **CI hygiene.** Never skip, disable or quarantine a test to get green.
+  Never push an empty commit or close and reopen a PR to restart CI; the one
+  exception is `bench-label.yml`'s fallback (§4 step 3). Re-run a failed job
+  once at most, and only once its root cause is known or it reproduced on
+  the base.
 
 ## 9. Docs track code
 
@@ -866,6 +937,11 @@ them as §3 says.
 - Formatting contract (the `@stylistic` block in `eslint.config.js`): 2-space
   indent, single quotes, semicolons, trailing commas, no trailing whitespace,
   no multiple blank lines. Let `npm run lint` handle it.
+- **A character no review can see is written as an escape**, in a string, a
+  template or a regex: whitespace other than the space and a template's line
+  break, a line or paragraph separator, a zero-width or bidirectional control, a combining mark. So is
+  every character outside ASCII in a regex. A visible character in text
+  (`µs`, `—`, `Čeština`) stays as it is.
 - Prefer the **functional, immutable** style for shared state (computed-key
   spread `{ ...acc, [k]: v }`, `reduce`). That spread form has `DefineProperty`
   semantics — it can't pollute `Object.prototype`. A level built from a list of
@@ -927,6 +1003,10 @@ not RCE/XSS.
   `#namespaceRecords` has a null prototype. The locale-indexed accumulators in
   `serialize` and `#applyDeliveries` are plain objects and stay correct only
   while they follow this rule.
+- **Bounded work.** What a call costs grows with its input, never with a value
+  outside it. A limit that keeps it so (the 64 segments past which
+  `routePrefix` leaves a pathname alone, below) is load-bearing: changing one
+  is a blocking change — stop and ask.
 - **Fail soft at the edges.** A single throwing loader must not wipe a whole
   batch — SvelteKit's control flow rejects the load but keeps what the other
   loaders delivered (see "Loads are imperative" above); a missing
