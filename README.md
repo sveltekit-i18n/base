@@ -38,7 +38,7 @@ Svelte 5 or newer, and one of Node 22+, Bun 1.2+ or Deno 2+. The package is
 ESM-only and imports no `node:` module, so every runtime that runs your
 SvelteKit build runs it. The [`/kit`](#sveltekit) subpath needs SvelteKit 2
 or 3; the SvelteKit behaviour the docs describe is checked against 2.70 and
-3.0.
+3.5.
 
 ## Installation
 
