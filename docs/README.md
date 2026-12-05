@@ -2512,7 +2512,8 @@ its `reroute`, `delocalize` and `localizePath` translate nothing. A value
 `translatePathnames()` did not make — the plain table, the function itself,
 or what a version of the package that binds it otherwise made — is logged
 through [`log`](#loglevel) once, at first use, and translates nothing;
-`undefined` and `null` translate nothing silently.
+`undefined` and `null` translate nothing silently. A `sveltekit-i18n` app
+imports `translatePathnames` from `sveltekit-i18n/kit` (3.5 or later).
 
 ```javascript
 // src/hooks.js — the universal hooks, which run on the server and in the browser
@@ -2779,7 +2780,8 @@ export const { handle, load, use, get, delocalize, localizeHref } = defineI18n(c
 An app that imports no `localeDomains` ships none of it, and its
 `localizeHref` adds no origin. A value `localeDomains()` did not make is
 logged through [`log`](#loglevel) once, at first use, and serves no locale at
-a domain; `undefined` and `null` do that silently. It combines with
+a domain; `undefined` and `null` do that silently. A `sveltekit-i18n` app
+imports `localeDomains` from `sveltekit-i18n/kit` (3.5 or later). It combines with
 [`pathnames`](#translated-pathnames): a domain's locale needs no prefix in
 its pathnames (`'/about': { en: '/about', de: '/de/ueber-uns', cs: '/o-nas' }`).
 
@@ -4091,12 +4093,16 @@ options state `pathnames` or `domains`.
 - [`domains`](#domains) in the options of `defineI18n()`, which takes what the new `localeDomains()` of `/kit` returns, and `localizeHref` among what it returns — a locale served at a domain of its own. `delocalize` gives the first locale of the URL's host as `domain`, and takes a URL's `hostname` for it.
 - A type parameter on `Kit.Options`, the locale its `domains` take, and `Kit.Domains`, the type of what `localeDomains()` returns.
 - [`loggerFactory()`](#loggerfactoryoptions) from `/utils`, which builds a logger as [`log`](#loglevel) configures the instance's, to route a parser's reports where the library's own messages go.
+- A `sveltekit-i18n` app imports `translatePathnames` and `localeDomains` from `sveltekit-i18n/kit` and `loggerFactory` from `sveltekit-i18n/utils`, from 3.5.
 
 ### Companion releases
 
 - [`@sveltekit-i18n/parser-fluent`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-fluent) 3.0 is new: messages in [Fluent](https://projectfluent.org), Mozilla's localization system, formatted by `@fluent/bundle`.
 - [`@sveltekit-i18n/extension-markdown`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-markdown) 3.0 is new: a `T` component that renders the Markdown a message carries as elements and Svelte components.
-- [`@sveltekit-i18n/extension-html`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-html) 3.0.3 throws at construction on an instance that already has a `T` from another extension, `extension-markdown`'s included, rather than replace it.
+- [`@sveltekit-i18n/extension-html`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-html) 3.0.3 throws at construction on an instance that already has a `T` from another extension, `extension-markdown`'s included, rather than replace it; reports no tag a layer unmaps with `null`, reads an `undefined` map entry as none, so a lower layer's entry applies, and checks a URL's scheme in linear time.
+- [`@sveltekit-i18n/parser-curly`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-curly) 3.3.0 resolves through `@curly-message/parser` 4 and reads its options (`parserOptions` in `sveltekit-i18n`) once, when the parser is built; see its [CHANGELOG](https://github.com/sveltekit-i18n/parsers/blob/master/parser-curly/CHANGELOG.md#330).
+- [`sveltekit-i18n`](https://github.com/sveltekit-i18n/lib) 3.5 re-exports `translatePathnames` and `localeDomains` from `sveltekit-i18n/kit` and `loggerFactory` from `sveltekit-i18n/utils`, and sends the parser's reports to the configured logger by default.
+- [`@sveltekit-i18n/sv`](https://github.com/sveltekit-i18n/sv) 1.0 is new: `npx sv add @sveltekit-i18n` sets sveltekit-i18n up in a SvelteKit 3 project.
 
 ---
 
