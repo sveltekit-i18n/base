@@ -381,7 +381,7 @@ An extension may augment the instance in place, or replace the surface entirely 
 - [@sveltekit-i18n/extension-markdown](https://github.com/sveltekit-i18n/extensions/tree/master/extension-markdown) – adds a `T` component that renders the Markdown a message carries (CommonMark's inline syntax) as elements and Svelte components, with no `{@html}`
 - [@sveltekit-i18n/extension-typed-access](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access) – keys as members of `t`: `i18n.t.home.title()` beside `i18n.t('home.title')`, typed from the [`schema`](#schema)
 
-Their order matters. `stores` returns no instance, so it goes after the others: `[typedAccess, stores]` hands out the tree as `$t.home.title()`, and with `[html(…), stores]` the component is at `instance.T`, as with `markdown` in `html`'s place. `html` or `markdown` after `typedAccess` adds `T` beside the tree, while before it `T` is typed at `instance.T` only. Each of the two adds `T`, so an instance takes one of them: the second in a pipe throws at construction. Each package's README has the details, and [lib's examples](https://github.com/sveltekit-i18n/lib/tree/master/examples#extensions) run each one.
+Their order matters. `stores` returns no instance, so it goes after the others: `[typedAccess, stores]` hands out the tree as `$t.home.title()`, and with `[html(…), stores]` the component is at `instance.T`, as with `markdown` in `html`'s place. `html` or `markdown` after `typedAccess` adds `T` beside the tree, while before it `T` is typed at `instance.T` only. Each of the two adds `T`, so an instance takes one of them: the second in a pipe throws at construction, with `extension-html` 3.0.3 or later; an older `html` after `markdown` replaces its `T` without a word. Each package's README has the details, and [lib's examples](https://github.com/sveltekit-i18n/lib/tree/master/examples#extensions) run each one.
 
 A custom extension is just a function:
 
@@ -452,7 +452,7 @@ import { loggerFactory, matchLocale, resolveLoaders, sanitizeLocales, textDirect
 - `sanitizeLocales(...locales)` – normalizes a locale from a URL, cookie or `Accept-Language` header the way the instance does, so it can be compared against `locale`
 - `matchLocale(requested, available)` – picks the configured locale a visitor asked for, from an `Accept-Language` header or `navigator.languages`, falling back from `en-GB` to `en` and answering `undefined` when nothing matches
 - `textDirection(locale)` – `'ltr'` or `'rtl'` for a `dir` attribute, from the script the tag spells or the one `Intl.Locale#maximize()` adds, with no list of languages to keep
-- `loggerFactory(options?)` – builds a logger from what [`log`](#log) takes, as the instance builds its own, so a parser's reports can go where the library's messages go: ``onReport: ({ id, message }) => logger.warn(`${message} (${id})`)``
+- `loggerFactory(options?)` – builds a logger from what [`log`](#log) takes, as the instance builds its own, so a parser's reports can go where the library's messages go: `onReport: (report) => logger.warn(report.message)`
 
 ### SvelteKit
 
