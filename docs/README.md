@@ -15,6 +15,7 @@ when a `.ts` file is imported from a `.js` module or a plain `<script>`.
 - [Instance Properties and Methods](#instance-properties-and-methods)
 - [SvelteKit](#sveltekit)
 - [Server-Side Rendering](#server-side-rendering)
+- [Loading at build time](#loading-at-build-time)
 - [Utilities](#utilities)
 - [The parser contract](#the-parser-contract)
 - [TypeScript](#typescript)
@@ -3301,6 +3302,101 @@ apart, and sets it on that pass in the browser only, as step 3 sets `client`.
 An instance with a shorter life than the app (a per-request one, or a
 component-scoped one) should be released with [`destroy()`](#destroy) when its
 owner goes away.
+
+---
+
+## Loading at build time
+
+A catalogue reaches the core in one of three ways, and the way decides when
+its file is read and what the browser downloads for it. An app can mix them,
+one per namespace.
+
+| | Read | What the browser downloads | Records |
+|---|---|---|---|
+| [A static import into `translations`](#a-static-import-into-translations) | at build time, into the bundle | every locale it names, with the module that imports the config | none: a seed |
+| [An `import()` loader](#an-import-loader) | at build time, into a chunk per file | a chunk, when a load selects the loader | the loader's |
+| [A loader that calls `fetch` or a remote `query`](#a-loader-that-calls-fetch-or-a-remote-query) | at run time | what the source answers | the loader's |
+
+### A static import into `translations`
+
+```javascript
+import en from './en/common.json';
+import cs from './cs/common.json';
+
+export const config = {
+  parser: parser({ onReport: console.warn }),
+  translations: { en: { common: en }, cs: { common: cs } },
+};
+```
+
+The catalogue is part of the bundle of every module that imports the config,
+so it needs no loader and is there before anything renders, in every locale it
+names. It is a [seed](#translations): it records nothing and starts no
+[`cache`](#cache) window, and a loader of the same namespace still runs on its
+triggers and merges into it. Suited to what every page shows and is small — a
+language switcher's names, the layout's strings.
+
+### An `import()` loader
+
+```javascript
+{
+  locale: ['en', 'cs'],
+  namespace: ['common', 'home'],
+  loader: async ({ locale, namespace }) => (await import(`./${locale}/${namespace}.json`)).default,
+}
+```
+
+The bundler resolves the files at build time — Vite turns a template literal
+into a glob of the files it can match
+([dynamic import](https://vite.dev/guide/features.html#dynamic-import)) — and
+emits each as a chunk, fetched only when a load selects the loader for its
+locale and route. The app ships no network code of its own, and no request
+leaves its own assets. The loader records what it delivered, so it runs once
+per freshness window and [route params](#route-params).
+
+### A loader that calls `fetch` or a remote `query`
+
+The catalogue is read at run time, from wherever the loader reads it — a CMS,
+an API, a database behind a remote function. It is the one way to show what
+changed since the build without building again; see
+[`cache`](#cache) and [`cache: false`](#cache-optional) for how it stays fresh.
+On the server, `fetch` takes only an absolute URL.
+
+### With prerendering and the SSR hand-off
+
+The [SvelteKit wiring](#sveltekit) sends the tables a page render loaded with
+the page: its server `load` returns the [snapshot](#snapshotoptions), and the
+browser [hydrates](#hydrateenvelope) it, so what the server loaded is not
+fetched again. A prerendered page is such a page render, run once at build
+time, so its HTML carries the tables the build loaded. A client navigation
+hands no tables over: a live server sends the locale and the route alone, and
+of a prerendered page's data file, which carries the build's tables, the
+browser reads the locale only. It loads what the next route needs itself.
+
+- **A static import** is in the bundle either way, so nothing is fetched for
+  it, prerendered or not. The snapshot carries it too, for the active and the
+  fallback locale: what the page shows travels in its HTML, and once more in
+  the bundle.
+- **An `import()` loader** runs at build time for a prerendered page, and the
+  HTML carries what it delivered. A client navigation fetches the chunks the
+  next route selects — static files, which any host serves, so a static
+  deployment needs nothing else.
+- **A `fetch` loader** runs at build time for a prerendered page, so the build
+  has to reach its source, and the page shows the catalogue as it stood then.
+  A client navigation runs it in the browser, so the source has to answer the
+  browser too (CORS). A remote `query` cannot back a prerendered page:
+  SvelteKit refuses to call one while prerendering and points to its
+  [`prerender`](https://svelte.dev/docs/kit/remote-functions#prerender)
+  function instead, and a static deployment has no server to answer one at run
+  time. Such a loader fails soft during the prerender, and the browser runs
+  it again as the page hydrates, which only a deployment with a server
+  answers.
+
+Without a server `load` — an app that prerenders its universal `load` alone —
+nothing is handed over: the browser loads the locale itself before the page
+hydrates, so it fetches an `import()` loader's chunks for the first page too,
+and runs a `fetch` loader in the browser from the first page on. A static
+import is the one way to hydrate that first page without a request.
 
 ---
 
