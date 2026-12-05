@@ -182,7 +182,7 @@ export namespace Kit {
      * pathname of its own page comes back as it is, and one another page
      * takes comes back as another locale's pathname of its page, when the
      * page has one. No locale leaves `path` as it is. A pathname of the site is no canonical path: `delocalize` gives the
-     * path of a URL.
+     * path of a URL. A link takes `localizeHref`, which adds `basePath`.
      *
      * @example
      * localizePath('/about', 'cs') // '/cs/o-nas'
@@ -196,6 +196,8 @@ export namespace Kit {
      * the origin only where the link leaves that page's host, and none from
      * a host `domains` does not list (a dev server, a preview). A path that
      * does not start with a single `/` comes back as `localizePath` gives it.
+     * It is what a link takes: root-absolute with `basePath`, or absolute
+     * where it adds an origin, so it goes through no `resolve()`.
      *
      * @example
      * localizeHref('/about', 'cs', page.url) // 'https://example.cz/about' from example.com, '/about' from example.cz
