@@ -1440,7 +1440,9 @@ with `[html(…), stores]` the component is at `instance.T`, as
 with `markdown` in `html`'s place. `html` or `markdown` after `typedAccess`
 adds `T` beside the tree, while before it `T` is typed at `instance.T` only.
 Each of the two adds `T`, so an instance takes one of them: the second in a
-pipe throws at construction. Each package's README has the details, and
+pipe throws at construction, with `extension-html` 3.0.3 or later; an older
+`html` after `markdown` replaces its `T` without a word. Each package's README
+has the details, and
 [lib's examples](https://github.com/sveltekit-i18n/lib/tree/master/examples#extensions)
 run each one.
 
