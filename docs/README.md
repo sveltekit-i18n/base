@@ -296,7 +296,7 @@ and route params), so its throw is no access check: a route guards itself in
 its own `load`.
 
 What SvelteKit then does depends on where and when the load runs (checked
-against SvelteKit 2.70 and 3.0):
+against SvelteKit 2.70 and 3.5):
 
 - **In the root layout**, an `error()` renders SvelteKit's static
   `src/error.html`, not your `+error.svelte`, and a client navigation reloads
@@ -2497,7 +2497,7 @@ pathname, the table lists the pathname each locale serves it at:
 // src/lib/i18n.js
 import { defineI18n, translatePathnames } from '@sveltekit-i18n/base/kit';
 
-export const { handle, load, use, get, reroute, delocalize, localizePath } = defineI18n(config, {
+export const { handle, load, use, get, reroute, delocalize, localizePath, localizeHref } = defineI18n(config, {
   preferredLocale: (event) => event.cookies?.get('lang'),
   pathnames: translatePathnames({
     '/about': { en: '/about', cs: '/cs/o-nas' },
@@ -2604,34 +2604,29 @@ A pathname whose first segment past `basePath` is empty, such as `//evil.com/x`,
 locale and comes back as it is, the slashes it starts with collapsed into one
 (`/evil.com/x`), so the `path` of an `http:` or `https:` URL never reads as
 protocol-relative.
-A link to the page shown, in another locale, goes through both:
+A link to the page shown, in another locale, goes through `delocalize` and
+`localizeHref(path, locale)`, which is `localizePath(path, locale)` with
+`basePath`:
 
 ```svelte
 <!-- a locale switcher -->
 <script lang="ts">
-  import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import type { Path } from '$app/types';
-  import { delocalize, get, localizePath } from '#lib/i18n.js';
+  import { delocalize, get, localizeHref } from '#lib/i18n.js';
 
   const i18n = get();
-
-  const href = (path: string) => resolve(path.slice(1) as Path);
 </script>
 
 {#each i18n.locales as locale (locale)}
-  <a href={href(localizePath(delocalize(page.url).path, locale))} hreflang={locale}>{locale}</a>
+  <a href={localizeHref(delocalize(page.url).path, locale)} hreflang={locale}>{locale}</a>
 {/each}
 
-<a href={href(localizePath('/about', i18n.locale))}>{i18n.t('nav.about')}</a>
+<a href={localizeHref('/about', i18n.locale)}>{i18n.t('nav.about')}</a>
 ```
 
-Both return a path without `basePath`, so `resolve()` adds it. Given without
-its leading slash, the path is read as a pathname, never as a route ID, so a
-search such as `?sort[by]=name` passes as it is. Its type admits only the
-app's own pathnames, which a translated one is not, hence the cast. In
-SvelteKit 2, whose `resolve()` reads every path as a route ID, write
-`` `${base}${path}` `` with `base` from `$app/paths` instead.
+`localizeHref` carries `basePath`, so the href takes no `resolve()`, and it
+is root-absolute even where `paths.relative` makes SvelteKit's own hrefs
+page-relative, which is why `basePath` must equal `paths.base`.
 
 Switch the locale by navigating to its pathname, as the switcher does: the
 locale a translated pathname belongs to is the server's answer, so a
@@ -2700,10 +2695,8 @@ browser stands across the navigations whose pathname keeps that answer.
   ```svelte
   <!-- src/routes/+layout.svelte -->
   <script lang="ts">
-    import { resolve } from '$app/paths';
     import { page } from '$app/state';
-    import type { Path } from '$app/types';
-    import { delocalize, localizePath, use } from '#lib/i18n.js';
+    import { delocalize, localizeHref, use } from '#lib/i18n.js';
 
     let { data, children } = $props();
 
@@ -2715,7 +2708,7 @@ browser stands across the navigations whose pathname keeps that answer.
       const path = delocalize(page.url).path.replace(/[?#].*/s, '');
 
       return i18n.locales.flatMap((locale) => {
-        const url = new URL(resolve(localizePath(path, locale).slice(1) as Path), page.url.href);
+        const url = new URL(localizeHref(path, locale), page.url.href);
 
         return delocalize(url).locale === locale ? [[locale, url.href]] : [];
       });
@@ -2743,7 +2736,7 @@ browser stands across the navigations whose pathname keeps that answer.
   The `hreflang` alternates of a prerendered page name the origin it was
   rendered at: set it in `paths.origin` (`prerender.origin` in SvelteKit 2),
   or they name `http://sveltekit-prerender`. An app served at several
-  [domains](#domains) sets neither, and builds them with `localizeHref`.
+  [domains](#domains) sets neither: `localizeHref` names each host's origin.
 - **Your own code sees the requested URL.** A redirect, a canonical link or
   an analytics path built from `page.url` or `event.url` names the
   translated pathname; `delocalize()` gives the canonical one. SvelteKit runs
@@ -2850,12 +2843,11 @@ that does not start with a single `/` comes back as `localizePath` gives it.
 
 Locales that share a host are told apart by their pathnames alone, so give
 each of them [translated pathnames](#translated-pathnames) of its own. The
-[`hreflang` alternates](#translated-pathnames) are built the same way, with
+[`hreflang` alternates](#translated-pathnames) are built as there, with
 `localizeHref(path, locale)` and no `from`, which names each listed locale's
-origin, the one the map spells, from whatever host renders the page; it
-carries `basePath`, so it takes no `resolve()`. A pathname that belongs to
-no locale belongs to its host's first, so an alternate is kept when either
-is its own:
+origin, the one the map spells, from whatever host renders the page. A
+pathname that belongs to no locale belongs to its host's first, so an
+alternate is kept when either is its own:
 
 ```javascript
 const alternates = $derived.by(() => {

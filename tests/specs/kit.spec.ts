@@ -3111,6 +3111,24 @@ describe('/kit', () => {
       for (const locale of ['en', 'cs']) expect(localizePath(delocalize(url('//evil.com/x')).path, locale)).toMatch(/^\/(?!\/)/);
     });
 
+    it('links a pathname that reads as a URL scheme through localizeHref, root-absolute and with the base path', () => {
+      const { delocalize, localizePath, localizeHref } = translated();
+      const based = translated({}, { basePath: '/repo' });
+
+      expect(localizePath('/a:b', 'en')).toBe('/a:b');
+      expect(localizePath('/a:b', 'cs')).toBe('/cs/a:b');
+      expect(localizeHref(delocalize(new URL('https://h/cs/a:b')).path, 'en')).toBe('/a:b');
+      expect(based.localizeHref(based.delocalize(new URL('https://h/repo/cs/a:b')).path, 'en')).toBe('/repo/a:b');
+      expect(localizeHref(delocalize(new URL('https://h//a:b')).path, 'en')).toBe('/a:b');
+
+      for (const pathname of ['/mailto:x', '/A:b/c', '//evil.com/x', '/cs//x']) {
+        for (const locale of ['en', 'cs']) {
+          expect(localizeHref(delocalize(new URL(`https://h${pathname}`)).path, locale)).toMatch(/^\/(?!\/)/);
+          expect(based.localizeHref(based.delocalize(new URL(`https://h/repo${pathname}`)).path, locale)).toMatch(/^\/repo\/(?!\/)/);
+        }
+      }
+    });
+
     it('keeps a trailing slash, in both directions', () => {
       const { reroute, localizePath } = translated();
 
