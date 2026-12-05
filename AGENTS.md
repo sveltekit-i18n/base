@@ -725,9 +725,10 @@ green suite only proves what it tests. Every change goes through this cycle:
    something its tests only simulate (SvelteKit's hooks and loads, Vite, a
    bundler): build and render one of `lib`'s examples against the local build
    before merge.
-8. **Review the release.** Before a minor or major release, review its whole
-   diff across the repositories, for the bugs that live between features no
-   single PR contains.
+8. **Review the release.** Before every release, patches included, review
+   its whole diff across the repositories, for the bugs that live between
+   features no single PR contains. A release reviewed once and changed since
+   gets a review of what changed, before its first publish.
 
 The user decides when a PR merges; the cycle decides when it is ready to ask.
 A PR is offered for merge only once the whole cycle has run on its final
@@ -811,6 +812,15 @@ exactly, so a dependency released after it forces another release of it.
   is named where a reader looks for it: in the list of the family's packages,
   in the section on its topic and in the upgrade notes. A gap is fixed before
   the publish, just as a mismatch is.
+- **Every document is checked, every release.** Before each publish,
+  patches included, every document that describes the version — `README.md`,
+  `docs/`, the upgrade notes, the CHANGELOG, the site, the examples' READMEs,
+  the AGENTS.md files — is checked against the code being published, as the
+  two points above check the tarball. A statement that names the version of
+  something outside the family it was checked against or supports (SvelteKit,
+  Svelte, Node, Bun, Deno, a parser's dependency) is checked against that
+  project's current release: verified there and moved to it, or the gap is
+  named in the release plan for the user to decide.
 - **Every package is shown in use.** The plan lists, for every package of
   the family, a `lib` example or the site's playground that runs it, and
   for each release, the one that runs what the release adds; `sv` sets an
