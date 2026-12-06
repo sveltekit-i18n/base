@@ -14,7 +14,7 @@ export type Shared = {
   /** The locales the config serves. */
   locales: () => string[];
   basePath: string | undefined;
-  /** The canonical pathname `reroute` serves for `url`, `basePath` kept. */
+  /** The canonical pathname `reroute` serves for `url`, `basePath` kept, spelled as SvelteKit routes on it (`routedPathname`). */
   canonical: (url: Pick<URL, 'pathname'> & Partial<Pick<URL, 'hostname'>>) => string;
   /**
    * Whether the universal branch of a page render may take over the instance

@@ -497,7 +497,12 @@ repositories:
   `delocalize` and the negotiation read every pathname a pattern takes. The
   wiring hands the core the pathname `reroute` serves (`canonical`, the base
   path kept, through
-  `serverHalf` too), so loader `routes` and the base-path warning read the
+  `serverHalf` too), with or without a table, in the one spelling of the
+  route SvelteKit renders (`routedPathname`: decoded as SvelteKit's
+  `decode_pathname` decodes, which keeps `%25` and the reserved escapes in
+  their case, then escaped again with the WHATWG path percent-encode set, so
+  a pathname as the URL standard spells it is left as it is, and a malformed
+  escape too), while `reroute` returns what `served` gives, so loader `routes` and the base-path warning read the
   canonical route, and a pathname that belongs to one locale is the first
   negotiation candidate, marked `preferred`. Segments compare decoded and come
   out percent-encoded, an empty segment matches nothing, and none of the

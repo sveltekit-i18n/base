@@ -120,6 +120,31 @@ describe('/kit', () => {
     expect(errors).toContain('[i18n]: Skipping a loader that cannot be read.');
   });
 
+  it('hands the core the pathname SvelteKit routes on, spelled as a URL spells it', async () => {
+    const routed = async (path: string) => {
+      const { load, calls } = setup();
+      const { i18n } = await load(universalEvent(path, null));
+
+      return { route: i18n.snapshot({ records: true }).route, calls: calls.map((call) => call.slice(call.indexOf(':') + 1)) };
+    };
+
+    for (const path of ['/a%62out', '/%61bou%74', '/abou%74']) {
+      expect(await routed(path)).toEqual({ route: '/about', calls: ['common:/about', 'about:/about'] });
+    }
+
+    // What the URL standard escapes in a path stays escaped, in upper case;
+    // what decodeURI keeps (`%25`, the reserved escapes) stays as it arrived;
+    // a malformed escape leaves the pathname alone.
+    expect((await routed('/caf%c3%a9')).route).toBe('/caf%C3%A9');
+    expect((await routed('/café')).route).toBe('/caf%C3%A9');
+    expect((await routed('/a%20b%7Cc')).route).toBe('/a%20b|c');
+    expect((await routed('/a%5Eb')).route).toBe('/a%5Eb');
+    expect((await routed('/a^b')).route).toBe('/a%5Eb');
+    expect((await routed('/a%5Cb%3f%2f')).route).toBe('/a\\b%3f%2f');
+    expect((await routed('/a%2Fb/100%25')).route).toBe('/a%2Fb/100%25');
+    expect((await routed('/x/%E0%A4%A')).route).toBe('/x/%E0%A4%A');
+  });
+
   it('types its hook and load for SvelteKit 3, whose matchers parse params', () => {
     const { handle, load } = defineI18n({ parser: valueParser });
 
@@ -403,6 +428,14 @@ describe('/kit', () => {
       expect(page.i18n.locale).toBe(undefined);
       expect(page.i18n.route).toBe('/about');
       expect(calls).toEqual([]);
+    });
+
+    it('hands over the route of another spelling of the pathname as SvelteKit routes it', async () => {
+      const { load, calls } = setup();
+
+      expect((await load(serverEvent('/a%62out', { isDataRequest: true }))).i18n.route).toBe('/about');
+      expect((await load(serverEvent('/a%62out'))).i18n.translations?.cs).toMatchObject({ about: { greeting: 'about cs' } });
+      expect(calls).toEqual(['cs:common:/about', 'cs:about:/about']);
     });
 
     it('strips basePath from the route it hands over', async () => {
@@ -3902,6 +3935,20 @@ describe('/kit', () => {
       const pageUrl: Readonly<Omit<URL, 'searchParams'> & { searchParams: Omit<URLSearchParams, 'set' | 'append' | 'delete' | 'sort'> }> = url('/');
 
       expectTypeOf(delocalize).toBeCallableWith(pageUrl);
+    });
+
+    it('hands the core the canonical path in the form an untranslated pathname takes', async () => {
+      const routed = async (path: string, table: Record<string, Record<string, string>> = pathnames) => {
+        const { load } = setup({}, { pathnames: translatePathnames(table) });
+
+        return (await load(universalEvent(path, null))).i18n.snapshot({ records: true }).route;
+      };
+
+      expect(await routed('/cs/o-n%61s')).toBe('/about');
+      expect(await routed('/cs/produkty/%c5%bElu%C5%a5')).toBe('/products/%C5%BElu%C5%A5');
+      expect(await routed('/cs/ab', { '/a|b': { cs: '/cs/ab' } })).toBe('/a|b');
+      expect(await routed('/a%7Cb', { '/a|b': { cs: '/cs/ab' } })).toBe('/a|b');
+      expect(await routed('/cs/produkty/%E0%A4%A')).toBe('/products/%E0%A4%A');
     });
 
     describe.skipIf(BROWSER)('server half', () => {
