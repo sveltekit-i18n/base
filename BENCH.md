@@ -1,6 +1,6 @@
 # Benchmark
 
-What `npm run bench` measured on `@sveltekit-i18n/base` 3.4.0, written by the release that published it. A pull request compares its branch with its base in a comment; this file keeps the figures of each release beside its code.
+What `npm run bench` measured on `@sveltekit-i18n/base` 3.4.1, written by the release that published it. A pull request compares its branch with its base in a comment; this file keeps the figures of each release beside its code.
 
 Node v24.22.3, linux x64; times and heap readings are medians of 11 processes, a time each the median of its rounds; a spread leaves out the lowest and the highest quarter of them, rounded down.
 
@@ -49,10 +49,10 @@ Bytes: the same on every machine.
 | browser bundle of the entry, minified and gzipped | 9,994 B |
 | browser bundle of /utils, minified | 4,815 B |
 | browser bundle of /utils, minified and gzipped | 2,294 B |
-| browser bundle of /kit, minified | 48,125 B |
-| browser bundle of /kit, minified and gzipped | 16,464 B |
-| browser bundle of defineI18n alone, minified | 38,617 B |
-| browser bundle of defineI18n alone, minified and gzipped | 13,315 B |
+| browser bundle of /kit, minified | 48,300 B |
+| browser bundle of /kit, minified and gzipped | 16,563 B |
+| browser bundle of defineI18n alone, minified | 38,793 B |
+| browser bundle of defineI18n alone, minified and gzipped | 13,413 B |
 
 ## Times
 
@@ -60,67 +60,67 @@ Milliseconds and microseconds, of one machine at one time: compare them only wit
 
 | Row | Median | Spread |
 | --- | ---: | --- |
-| the first page in the browser without a hand-off, its first commit until settled (10,000 keys) | 1.14 ms | 1.12 ms to 1.17 ms |
-| t, a hit (10,000 keys) | 0.504 µs | 0.488 µs to 0.51 µs |
-| t, a missing key (10,000 keys) | 0.567 µs | 0.547 µs to 0.594 µs |
-| t, from fallbackLocale (10,000 keys) | 0.521 µs | 0.511 µs to 0.535 µs |
-| t, with params (10,000 keys) | 0.48 µs | 0.476 µs to 0.487 µs |
-| l, a hit (10,000 keys) | 0.736 µs | 0.716 µs to 0.743 µs |
-| l, a hit in a locale Intl rejects | 0.683 µs | 0.68 µs to 0.697 µs |
-| Object.keys of a loaded table of 200 keys | 2.76 µs | 2.69 µs to 2.9 µs |
-| new I18n, 2,000 loader descriptors of 5 locales each | 10.6 ms | 9.66 ms to 11.2 ms |
-| addTranslations, preprocess 'full' (10,000 nested keys) | 1.99 ms | 1.98 ms to 2 ms |
-| addTranslations, preprocess 'preserveArrays' (10,000 nested keys) | 1.98 ms | 1.98 ms to 2 ms |
-| addTranslations, preprocess 'none' (10,000 nested keys) | 0.00993 ms | 0.00728 ms to 0.0105 ms |
-| addTranslations, preprocess 'full' (100,000 nested keys) | 28.1 ms | 27.9 ms to 29.1 ms |
-| addTranslations, preprocess 'preserveArrays' (100,000 nested keys) | 28.6 ms | 28 ms to 30.4 ms |
-| addTranslations, preprocess 'none' (100,000 nested keys) | 0.00777 ms | 0.00761 ms to 0.00865 ms |
-| addTranslations, a seed over a flat namespace of 2,000 delivered keys | 4.29 ms | 4.27 ms to 4.37 ms |
-| a namespace delivered again, filled by 1 loader (beside 10,000 keys) | 3.06 ms | 3.04 ms to 3.1 ms |
-| a namespace delivered again, filled by 10 loaders (beside 10,000 keys) | 3.4 ms | 3.38 ms to 3.43 ms |
-| a namespace delivered again, filled by 50 loaders (beside 10,000 keys) | 9.48 ms | 9.46 ms to 9.56 ms |
-| loadTranslations, 100 namespaces | 0.803 ms | 0.799 ms to 0.81 ms |
-| setRoute, to new params among 200 routes | 0.058 ms | 0.0564 ms to 0.0619 ms |
-| a navigation to new params, a loader with cache: false beside a cached one | 0.0599 ms | 0.0531 ms to 0.062 ms |
-| setRoute, to new params among 200 routes of 50 locales (10,000 loaders) | 0.0654 ms | 0.0523 ms to 0.0678 ms |
-| loadTranslations of a new instance, 100 namespaces of 100 locales (10,000 loaders) | 0.849 ms | 0.839 ms to 0.857 ms |
-| loadTranslations again, 100 namespaces of 100 locales (10,000 loaders) | 1.19 ms | 1.18 ms to 1.19 ms |
-| setLocale, between two loaded locales (10,000 keys) | 0.402 ms | 0.395 ms to 0.408 ms |
-| snapshot({ records: true }) (10,000 keys) | 1.34 ms | 1.32 ms to 1.37 ms |
-| snapshot({ records: true }), a locale and its fallback of 10 seeded namespaces of 5 keys | 50.4 µs | 50 µs to 50.8 µs |
-| snapshot(), a level of 2,000 keys holding an own __proto__ key | 0.647 ms | 0.632 ms to 0.66 ms |
-| hydrate() (10,000 keys) | 7.45 ms | 7.23 ms to 7.49 ms |
-| the server load, a page render (10,000 keys) | 13.6 ms | 13.4 ms to 14 ms |
-| the universal load, a page render after its server load (10,000 keys) | 0.219 ms | 0.216 ms to 0.221 ms |
-| reroute, a translated pathname (10 entries of 5 locales) | 1.86 µs | 1.82 µs to 1.91 µs |
-| delocalize, a translated pathname (10 entries of 5 locales) | 0.84 µs | 0.678 µs to 0.992 µs |
-| reroute, a pathname no entry translates (10 entries of 5 locales) | 0.574 µs | 0.425 µs to 0.588 µs |
-| reroute, a pathname another pathname of its page serves (10 entries of 5 locales) | 3.97 µs | 3.9 µs to 4.02 µs |
-| reroute, a pathname of a pattern the locales share (10 entries of 5 locales) | 0.941 µs | 0.928 µs to 0.946 µs |
-| localizePath, a canonical path to a locale (10 entries of 5 locales) | 1.29 µs | 1.27 µs to 1.31 µs |
-| localizePath of delocalize, a translated pathname to another locale (10 entries of 5 locales) | 1.97 µs | 1.96 µs to 2.02 µs |
-| reroute, a translated pathname (1,000 entries of 5 locales) | 1.09 µs | 1.08 µs to 1.1 µs |
-| delocalize, a translated pathname (1,000 entries of 5 locales) | 0.708 µs | 0.7 µs to 0.726 µs |
-| reroute, a pathname no entry translates (1,000 entries of 5 locales) | 0.411 µs | 0.404 µs to 0.472 µs |
-| reroute, a pathname another pathname of its page serves (1,000 entries of 5 locales) | 4.21 µs | 4.17 µs to 4.27 µs |
-| reroute, a pathname of a pattern the locales share (1,000 entries of 5 locales) | 1.01 µs | 0.987 µs to 1.02 µs |
-| localizePath, a canonical path to a locale (1,000 entries of 5 locales) | 1.39 µs | 1.36 µs to 1.4 µs |
-| localizePath of delocalize, a translated pathname to another locale (1,000 entries of 5 locales) | 2.17 µs | 2.14 µs to 2.18 µs |
-| reroute, its first call, which compiles the table (1,000 entries of 5 locales) | 12.7 ms | 12.5 ms to 13.1 ms |
-| reroute, its first call, which compiles a table the locales share half of (1,000 entries of 5 locales) | 14.5 ms | 14.2 ms to 15.3 ms |
-| reroute, a pathname of 1,000 segments | 40 µs | 39.7 µs to 40.1 µs |
-| reroute, a pathname of 1,000 segments another pathname of its page serves | 169 µs | 169 µs to 170 µs |
-| the server load, a page render on a domain (10,000 keys) | 15.6 ms | 15.4 ms to 15.8 ms |
-| delocalize, a URL on a domain (5 domains) | 0.206 µs | 0.202 µs to 0.215 µs |
-| localizeHref, a link to the domain of another locale (5 domains) | 0.163 µs | 0.15 µs to 0.17 µs |
-| reroute, a translated pathname on a host of its locale (10 entries of 5 locales, 2 hosts) | 1.3 µs | 1.23 µs to 1.3 µs |
-| reroute, a translated pathname on a host of other locales (10 entries of 5 locales, 2 hosts) | 4.13 µs | 4.1 µs to 4.16 µs |
-| delocalize, a translated pathname on a host of its locale (10 entries of 5 locales, 2 hosts) | 1.32 µs | 1.29 µs to 1.36 µs |
-| delocalize, a pathname of a pattern the 3 locales of its host share (10 entries of 5 locales, 2 hosts) | 1.3 µs | 1.25 µs to 1.3 µs |
-| reroute, a translated pathname on a host of its locale (1,000 entries of 5 locales, 2 hosts) | 1.27 µs | 1.26 µs to 1.3 µs |
-| reroute, a translated pathname on a host of other locales (1,000 entries of 5 locales, 2 hosts) | 4.37 µs | 4.32 µs to 4.4 µs |
-| delocalize, a translated pathname on a host of its locale (1,000 entries of 5 locales, 2 hosts) | 1.39 µs | 1.38 µs to 1.4 µs |
-| delocalize, a pathname of a pattern the 3 locales of its host share (1,000 entries of 5 locales, 2 hosts) | 1.33 µs | 1.32 µs to 1.35 µs |
+| the first page in the browser without a hand-off, its first commit until settled (10,000 keys) | 1.41 ms | 1.39 ms to 1.42 ms |
+| t, a hit (10,000 keys) | 0.721 µs | 0.712 µs to 0.729 µs |
+| t, a missing key (10,000 keys) | 0.807 µs | 0.795 µs to 0.835 µs |
+| t, from fallbackLocale (10,000 keys) | 0.769 µs | 0.768 µs to 0.782 µs |
+| t, with params (10,000 keys) | 0.713 µs | 0.694 µs to 0.717 µs |
+| l, a hit (10,000 keys) | 1.08 µs | 1.06 µs to 1.1 µs |
+| l, a hit in a locale Intl rejects | 1.03 µs | 1.01 µs to 1.04 µs |
+| Object.keys of a loaded table of 200 keys | 4.12 µs | 4.08 µs to 4.24 µs |
+| new I18n, 2,000 loader descriptors of 5 locales each | 15 ms | 14.9 ms to 15.4 ms |
+| addTranslations, preprocess 'full' (10,000 nested keys) | 2.29 ms | 2.28 ms to 2.31 ms |
+| addTranslations, preprocess 'preserveArrays' (10,000 nested keys) | 2.3 ms | 2.27 ms to 2.32 ms |
+| addTranslations, preprocess 'none' (10,000 nested keys) | 0.0147 ms | 0.0139 ms to 0.0243 ms |
+| addTranslations, preprocess 'full' (100,000 nested keys) | 29.9 ms | 29.3 ms to 30.9 ms |
+| addTranslations, preprocess 'preserveArrays' (100,000 nested keys) | 30.6 ms | 29.6 ms to 31.6 ms |
+| addTranslations, preprocess 'none' (100,000 nested keys) | 0.0169 ms | 0.0161 ms to 0.0184 ms |
+| addTranslations, a seed over a flat namespace of 2,000 delivered keys | 5.4 ms | 5.35 ms to 5.58 ms |
+| a namespace delivered again, filled by 1 loader (beside 10,000 keys) | 3.26 ms | 3.24 ms to 3.29 ms |
+| a namespace delivered again, filled by 10 loaders (beside 10,000 keys) | 3.67 ms | 3.65 ms to 3.7 ms |
+| a namespace delivered again, filled by 50 loaders (beside 10,000 keys) | 11.8 ms | 11.7 ms to 11.9 ms |
+| loadTranslations, 100 namespaces | 1 ms | 0.992 ms to 1.01 ms |
+| setRoute, to new params among 200 routes | 0.134 ms | 0.13 ms to 0.138 ms |
+| a navigation to new params, a loader with cache: false beside a cached one | 0.151 ms | 0.136 ms to 0.153 ms |
+| setRoute, to new params among 200 routes of 50 locales (10,000 loaders) | 0.121 ms | 0.12 ms to 0.127 ms |
+| loadTranslations of a new instance, 100 namespaces of 100 locales (10,000 loaders) | 1.13 ms | 1.11 ms to 1.15 ms |
+| loadTranslations again, 100 namespaces of 100 locales (10,000 loaders) | 1.67 ms | 1.66 ms to 1.68 ms |
+| setLocale, between two loaded locales (10,000 keys) | 0.552 ms | 0.545 ms to 0.561 ms |
+| snapshot({ records: true }) (10,000 keys) | 1.73 ms | 1.69 ms to 1.78 ms |
+| snapshot({ records: true }), a locale and its fallback of 10 seeded namespaces of 5 keys | 69.7 µs | 69.4 µs to 70.9 µs |
+| snapshot(), a level of 2,000 keys holding an own __proto__ key | 0.653 ms | 0.641 ms to 1.08 ms |
+| hydrate() (10,000 keys) | 8.73 ms | 8.66 ms to 9.59 ms |
+| the server load, a page render (10,000 keys) | 20.3 ms | 20.1 ms to 20.5 ms |
+| the universal load, a page render after its server load (10,000 keys) | 0.276 ms | 0.27 ms to 0.278 ms |
+| reroute, a translated pathname (10 entries of 5 locales) | 3.15 µs | 2.92 µs to 3.25 µs |
+| delocalize, a translated pathname (10 entries of 5 locales) | 2 µs | 1.18 µs to 2.02 µs |
+| reroute, a pathname no entry translates (10 entries of 5 locales) | 0.706 µs | 0.683 µs to 0.727 µs |
+| reroute, a pathname another pathname of its page serves (10 entries of 5 locales) | 6.3 µs | 6.22 µs to 6.34 µs |
+| reroute, a pathname of a pattern the locales share (10 entries of 5 locales) | 1.56 µs | 1.54 µs to 1.57 µs |
+| localizePath, a canonical path to a locale (10 entries of 5 locales) | 2.13 µs | 2.1 µs to 2.16 µs |
+| localizePath of delocalize, a translated pathname to another locale (10 entries of 5 locales) | 3.31 µs | 3.28 µs to 3.33 µs |
+| reroute, a translated pathname (1,000 entries of 5 locales) | 1.85 µs | 1.84 µs to 1.89 µs |
+| delocalize, a translated pathname (1,000 entries of 5 locales) | 1.23 µs | 1.21 µs to 1.25 µs |
+| reroute, a pathname no entry translates (1,000 entries of 5 locales) | 0.654 µs | 0.648 µs to 0.662 µs |
+| reroute, a pathname another pathname of its page serves (1,000 entries of 5 locales) | 6.8 µs | 6.74 µs to 6.84 µs |
+| reroute, a pathname of a pattern the locales share (1,000 entries of 5 locales) | 1.68 µs | 1.67 µs to 1.69 µs |
+| localizePath, a canonical path to a locale (1,000 entries of 5 locales) | 2.36 µs | 2.33 µs to 2.38 µs |
+| localizePath of delocalize, a translated pathname to another locale (1,000 entries of 5 locales) | 3.7 µs | 3.67 µs to 3.76 µs |
+| reroute, its first call, which compiles the table (1,000 entries of 5 locales) | 17.7 ms | 17.5 ms to 17.9 ms |
+| reroute, its first call, which compiles a table the locales share half of (1,000 entries of 5 locales) | 19.6 ms | 19.1 ms to 20.5 ms |
+| reroute, a pathname of 1,000 segments | 53 µs | 52.9 µs to 53.1 µs |
+| reroute, a pathname of 1,000 segments another pathname of its page serves | 221 µs | 220 µs to 222 µs |
+| the server load, a page render on a domain (10,000 keys) | 20.8 ms | 20.6 ms to 21 ms |
+| delocalize, a URL on a domain (5 domains) | 0.368 µs | 0.361 µs to 0.378 µs |
+| localizeHref, a link to the domain of another locale (5 domains) | 0.282 µs | 0.241 µs to 0.287 µs |
+| reroute, a translated pathname on a host of its locale (10 entries of 5 locales, 2 hosts) | 1.98 µs | 1.97 µs to 2.05 µs |
+| reroute, a translated pathname on a host of other locales (10 entries of 5 locales, 2 hosts) | 6.63 µs | 6.59 µs to 6.71 µs |
+| delocalize, a translated pathname on a host of its locale (10 entries of 5 locales, 2 hosts) | 2.15 µs | 2.12 µs to 2.16 µs |
+| delocalize, a pathname of a pattern the 3 locales of its host share (10 entries of 5 locales, 2 hosts) | 2.19 µs | 2.17 µs to 2.21 µs |
+| reroute, a translated pathname on a host of its locale (1,000 entries of 5 locales, 2 hosts) | 2.17 µs | 2.15 µs to 2.18 µs |
+| reroute, a translated pathname on a host of other locales (1,000 entries of 5 locales, 2 hosts) | 7.15 µs | 7.04 µs to 7.19 µs |
+| delocalize, a translated pathname on a host of its locale (1,000 entries of 5 locales, 2 hosts) | 2.34 µs | 2.33 µs to 2.35 µs |
+| delocalize, a pathname of a pattern the 3 locales of its host share (1,000 entries of 5 locales, 2 hosts) | 2.31 µs | 2.27 µs to 2.35 µs |
 
 ## Heap
 
@@ -130,4 +130,4 @@ Bytes of heap retained, read in a process of their own without V8's compilers: t
 | --- | ---: | --- |
 | heap retained by 10,000 navigations to new params | -184 B | -184 B to -184 B |
 | heap retained per additional instance holding a table of the same 200 keys | 21,340 B | 21,340 B to 21,340 B |
-| heap retained per additional instance holding a table of the same 1,000 keys | 71,454 B | 71,454 B to 71,454 B |
+| heap retained per additional instance holding a table of the same 1,000 keys | 71,426 B | 71,426 B to 71,426 B |
