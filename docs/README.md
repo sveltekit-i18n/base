@@ -4096,8 +4096,16 @@ TypeScript patterns live in [Best Practices](https://github.com/sveltekit-i18n/l
 
 ## Upgrading from 3.3
 
-A 3.3 config loads in 3.4 as it is, and `/kit` behaves as it did until its
-options state `pathnames` or `domains`.
+A 3.3 config loads in 3.4 as it is. Until its options state `pathnames` or
+`domains`, `/kit` behaves as it did but for the spelling of the route it hands
+the loaders, from 3.4.1. What behaves differently:
+
+**Under `/kit`, loader [`routes`](#routes-optional) see the pathname as
+SvelteKit routes it.** 3.3 and 3.4.0 handed the core `url.pathname` as the
+request spelled it; from 3.4.1 it is the pathname SvelteKit routes on, spelled
+as the URL standard spells a path: `/a%62out` is `/about`, `/caf%c3%a9` is
+`/caf%C3%A9` and `/a%7Cb` is `/a|b`. A pattern that spells a pathname any
+other way no longer matches it.
 
 ### New
 
