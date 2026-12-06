@@ -410,6 +410,25 @@ export const withoutBasePath = (route: string, basePath: string | undefined): st
  */
 export const oneLeadingSlash = (path: string): string => (path[1] === '/' ? path.replace(/^\/+/, '/') : path);
 
+/**
+ * The pathname SvelteKit routes on — decoded as its `decode_pathname` does,
+ * which keeps `%25` and every reserved escape `decodeURI` keeps (`%2F`, `%3F`,
+ * `%23`, …) in the case it arrived in — escaped again with the WHATWG path
+ * percent-encode set, so a pathname as the URL standard spells it comes back
+ * as it is, and an escape of any other character comes back as that
+ * character (`%7C` as `|`, `%5C` as `\`). A malformed escape, which SvelteKit
+ * answers with a 400, leaves the pathname as it is.
+ */
+export const routedPathname = (pathname: string): string => {
+  try {
+    const decoded = pathname.includes('%') ? pathname.split('%25').map(decodeURI).join('%25') : pathname;
+
+    return decoded.replace(/[\0-\x20"#<>?^`{}\x7F-\u{10FFFF}]/gu, encodeURIComponent);
+  } catch {
+    return pathname;
+  }
+};
+
 // A pathname is visitor input and the matcher backtracks over it, so a longer
 // one is not examined at all.
 const MAX_ROUTE_SEGMENTS = 64;

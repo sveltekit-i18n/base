@@ -422,6 +422,14 @@ use the `route` argument for diagnostics:
 
 Array of route patterns. Loader will only execute if current route matches one of these patterns. The route is matched without [`basePath`](#basepath).
 
+Under [`/kit`](#sveltekit) the route is the pathname SvelteKit routes
+on, spelled as the URL standard spells a path: an escape of a character the
+standard leaves as it is reads as that character (`/a%62out` as `/about`,
+`%7C` as `|`, `%5C` as `\`), a character the standard escapes stays escaped,
+in upper case (`/café` and `/caf%c3%a9` are `/caf%C3%A9`, `^` is `%5E`), and
+`%25` and the reserved escapes SvelteKit keeps encoded (`%2F`, `%3F`, `%23`,
+…) stay as they arrived, in their case.
+
 **Exact string match:**
 
 ```javascript
@@ -2469,7 +2477,8 @@ export const { handle, load, use, get } = defineI18n(config, {
 ```
 
 Loader [`routes`](#routes-optional) then see the locale segment
-(`/cs/about`), since they match `url.pathname`. With an optional segment
+(`/cs/about`), since they match `url.pathname` (in the [spelling the URL
+standard gives it](#routes-optional)). With an optional segment
 (`[[lang]]`), the unprefixed pages name the default locale themselves:
 
 ```javascript
@@ -2550,6 +2559,9 @@ it, as *One page, one pathname per locale* below sets out.
   and `params` are the canonical route's too, while `page.url` and
   `event.url` keep the pathname the visitor requested. For a pathname
   `reroute` leaves as it is, loader `routes` match that pathname itself.
+  Either way they see it [spelled as the URL standard spells it](#routes-optional), so a
+  canonical pathname the table writes as `/a%7Cb` reaches them as `/a|b`,
+  as it does untranslated.
 - **The table is checked when first used**, once per `defineI18n()`, so one
   `translatePathnames()` result can serve several: an entry it cannot read — a
   pattern outside the syntax, two entries naming the same pathnames, a

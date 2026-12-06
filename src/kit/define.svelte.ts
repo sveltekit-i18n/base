@@ -6,7 +6,7 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, resolveLoaders, routeParams, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, resolveLoaders, routedPathname, routeParams, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -220,12 +220,15 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
     return hosted !== UNHOSTED && typeof url.hostname === 'string' ? hosted.locales(url.hostname) : undefined;
   };
 
-  // The pathname `reroute` serves, so the core loads the route rendered.
-  const canonical: Shared['canonical'] = (url) => {
+  // The pathname `reroute` serves.
+  const served = (url: Parameters<Shared['canonical']>[0]): string => {
     const translated = translation();
 
     return translated === UNTRANSLATED ? url.pathname : translated.served(url.pathname, hostOf(url));
   };
+
+  // The route the core loads: the one SvelteKit renders, in one spelling.
+  const canonical: Shared['canonical'] = (url) => routedPathname(served(url));
 
   const server = serverHalf({ create, negotiate, locales, basePath: config.basePath, canonical, handOver: () => resolved().handOver });
 
@@ -472,7 +475,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   };
 
   const reroute: Kit.T['reroute'] = ({ url }) => {
-    const pathname = canonical(url);
+    const pathname = served(url);
 
     return pathname === url.pathname ? undefined : pathname;
   };
