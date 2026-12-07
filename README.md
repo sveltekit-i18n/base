@@ -59,6 +59,8 @@ npm install @sveltekit-i18n/parser-i18next
 npm install @sveltekit-i18n/parser-fluent
 ```
 
+To help you choose, the [benchmark](https://github.com/sveltekit-i18n/parsers/blob/master/BENCH.md) of the parsers repository measures the official parsers beside each other, in one run on one machine: the size each adds to a browser bundle, the time of a parse and of an extraction per kind of message, and the heap a parser holds.
+
 ## Quick Start
 
 ### 1. Create translation files
@@ -475,6 +477,7 @@ Full API documentation: [docs/README.md](https://github.com/sveltekit-i18n/base/
 - 📖 [Full API Documentation](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md) – Complete reference
 - 📚 [Main Library Docs](https://github.com/sveltekit-i18n/lib/tree/master/docs/INDEX.md) – Guides, tutorials, and best practices
 - 🎨 [Parsers](https://github.com/sveltekit-i18n/parsers) – Available parsers and how to create your own
+- 📊 [Parser benchmark](https://github.com/sveltekit-i18n/parsers/blob/master/BENCH.md) – The parsers' size, speed and heap, measured beside each other
 - 💡 [Examples](https://github.com/sveltekit-i18n/lib/tree/master/examples) – Real-world usage examples
 
 ## TypeScript Support
