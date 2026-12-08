@@ -3416,7 +3416,10 @@ answers the request for it, as `adapter-node` does, calls the function as
 above, and the loader fails soft: its keys are missing. A static host that
 answers it with a 404 makes SvelteKit throw an `HttpError` of that status in
 the browser: that is [control flow](#loader-required), which rejects the load, so
-a navigation that loads it fails with SvelteKit's error page. With
+a navigation that loads it fails. SvelteKit renders the nearest error page
+above the layout whose load threw; above the root layout there is none, so a
+load there makes it request the whole page from the host instead, which
+answers with the prerendered file or its own 404. With
 `dynamic: true` such an argument runs the function on the server instead, on
 every call — every page render that loads it and every browser fetch — which
 only a deployment with a server answers. A CMS the build alone can reach (on
