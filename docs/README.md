@@ -3315,7 +3315,7 @@ owner goes away.
 
 ## Loading at build time
 
-A catalogue reaches the core in one of three ways, and the way decides when
+A catalogue reaches the core in one of four ways, and the way decides when
 its file is read and what the browser downloads for it. An app can mix them,
 one per namespace.
 
@@ -3324,6 +3324,7 @@ one per namespace.
 | [A static import into `translations`](#a-static-import-into-translations) | at build time, into the bundle | every locale it names, with the module that imports the config | none: a seed |
 | [An `import()` loader](#an-import-loader) | at build time, into a chunk per file | a chunk, when a load selects the loader | the loader's |
 | [A loader that calls `fetch` or a remote `query`](#a-loader-that-calls-fetch-or-a-remote-query) | at run time | what the source answers | the loader's |
+| [A loader that calls a remote `prerender`](#a-loader-that-calls-a-remote-prerender) | at build time, into a static file per argument | a file, when a load selects the loader | the loader's |
 
 ### A static import into `translations`
 
@@ -3370,6 +3371,69 @@ changed since the build without building again; see
 [`cache`](#cache) and [`cache: false`](#cache-optional) for how it stays fresh.
 On the server, `fetch` takes only an absolute URL.
 
+### A loader that calls a remote `prerender`
+
+A catalogue that lives in a CMS or another service can be read once, at
+build time, through SvelteKit's
+[`prerender`](https://svelte.dev/docs/kit/remote-functions#prerender) remote
+function, which is experimental (`experimental.remoteFunctions`). SvelteKit
+calls it for each argument its `inputs` lists and for each a prerendered page
+calls it with, once per build, and writes each result as a static file under
+`/_app/remote/`:
+
+```javascript
+// src/lib/translations/messages.remote.js
+import { prerender } from '$app/server';
+
+export const messages = prerender('unchecked', ({ locale, namespace }) => cms.read(locale, namespace), {
+  inputs: () => locales.flatMap((locale) => namespaces.map((namespace) => ({ locale, namespace }))),
+});
+```
+
+```javascript
+{
+  locale: ['en', 'cs'],
+  namespace: ['common', 'home'],
+  loader: ({ locale, namespace }) => messages({ locale, namespace }),
+}
+```
+
+The browser fetches that file when a load selects the loader, so neither the
+browser nor the server reaches the CMS at run time, and its credentials stay
+in the build. A page render on the server reads the file from the app's own
+public URL, so an `adapter-node` deployment needs its origin right
+([`paths.origin` or `ORIGIN`](https://svelte.dev/docs/kit/adapter-node#Environment-variables-PROTOCOL_HEADER-HOST_HEADER-and-PORT_HEADER)):
+on a wrong one the file is not found and the function runs. An argument the
+build wrote nothing for makes the loader throw, which
+[fails soft](#loadtranslationslocale-route-options): its keys are missing.
+With `dynamic: true` such an argument runs the function on the server
+instead, on every call — every page
+render that loads it and every browser fetch — which only a deployment with a
+server answers. A CMS the build alone can reach (on a private network, or
+behind a token only the build holds) takes neither: leave `dynamic` off and
+list in `inputs` every argument a load can ask for, so the deployment never
+calls it.
+
+The catalogue stands as it was at the build, so a change in the CMS shows
+once a build runs again. A CMS that sends a webhook on publish can start it:
+on a host that builds the app itself, the webhook calls the project's
+[deploy hook](https://vercel.com/docs/deploy-hooks) or
+[build hook](https://docs.netlify.com/build/configure-builds/build-hooks/);
+where GitHub Actions builds and deploys it, the workflow also runs on a
+[`repository_dispatch`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#repository_dispatch)
+event, which the webhook creates by a `POST` to
+`https://api.github.com/repos/<owner>/<repo>/dispatches` with
+`{ "event_type": "cms-published" }`:
+
+```yaml
+# .github/workflows/deploy.yml
+on:
+  push:
+    branches: [main]
+  repository_dispatch:
+    types: [cms-published]
+```
+
 ### With prerendering and the SSR hand-off
 
 The [SvelteKit wiring](#sveltekit) sends the tables a page render loaded with
@@ -3399,12 +3463,18 @@ browser reads the locale only. It loads what the next route needs itself.
   time. Such a loader fails soft during the prerender, and the browser runs
   it again as the page hydrates, which only a deployment with a server
   answers.
+- **A loader that calls a remote `prerender`** runs at build time for a
+  prerendered page, once per argument however many pages call it. SvelteKit
+  inlines each result into the page, so the page hydrates without fetching
+  it, even without a server `load`. A client navigation fetches the static
+  file the build wrote, so a static deployment needs nothing else.
 
 Without a server `load` — an app that prerenders its universal `load` alone —
 nothing is handed over: the browser loads the locale itself before the page
 hydrates, so it fetches an `import()` loader's chunks for the first page too,
 and runs a `fetch` loader in the browser from the first page on. A static
-import is the one way to hydrate that first page without a request.
+import and a remote `prerender`, whose result SvelteKit inlines into the page,
+are the ways to hydrate that first page without a request.
 
 ---
 
