@@ -3403,19 +3403,35 @@ browser nor the server reaches the CMS at run time, and its credentials stay
 in the build. A page render on the server reads the file from the app's own
 public URL, so an `adapter-node` deployment needs its origin right
 ([`paths.origin` or `ORIGIN`](https://svelte.dev/docs/kit/adapter-node#Environment-variables-PROTOCOL_HEADER-HOST_HEADER-and-PORT_HEADER)):
-on a wrong one the file is not found and the function runs. An argument the
-build wrote nothing for makes the loader throw, which
-[fails soft](#loadtranslationslocale-route-options): its keys are missing.
-With `dynamic: true` such an argument runs the function on the server
-instead, on every call — every page
-render that loads it and every browser fetch — which only a deployment with a
-server answers. A CMS the build alone can reach (on a private network, or
-behind a token only the build holds) takes neither: leave `dynamic` off and
-list in `inputs` every argument a load can ask for, so the deployment never
-calls it.
+on a wrong one the file is not found and the server calls the function in its
+place. Without `dynamic: true` the build replaced the function with one that
+throws, so the loader
+[fails soft](#loadtranslationslocale-route-options): the page renders
+without its keys. SvelteKit hands the failed call to the browser with the
+page, and the browser replays it rather than fetching the file, so the keys
+stay missing in that tab, its later navigations included.
+
+An argument the build wrote nothing for has no file anywhere. A server that
+answers the request for it, as `adapter-node` does, calls the function as
+above, and the loader fails soft: its keys are missing. A static host that
+answers it with a 404 makes SvelteKit throw an `HttpError` of that status in
+the browser: that is [control flow](#loader-required), which rejects the load, so
+a navigation that loads it fails with SvelteKit's error page. With
+`dynamic: true` such an argument runs the function on the server instead, on
+every call — every page render that loads it and every browser fetch — which
+only a deployment with a server answers. A CMS the build alone can reach (on
+a private network, or behind a token only the build holds) takes neither:
+leave `dynamic` off and list in `inputs` every argument a load can ask for,
+so the deployment never calls it; a static deployment needs that list
+whatever the CMS.
 
 The catalogue stands as it was at the build, so a change in the CMS shows
-once a build runs again. A CMS that sends a webhook on publish can start it:
+once a build runs again and is deployed. The browser keeps what it fetched in
+a cache named by the app's
+[`version.name`](https://svelte.dev/docs/kit/configuration#version), the
+build's time by default: an app that names its version after the commit
+instead, and builds the same commit again, keeps the old catalogue in every
+browser that fetched it. A CMS that sends a webhook on publish can start it:
 on a host that builds the app itself, the webhook calls the project's
 [deploy hook](https://vercel.com/docs/deploy-hooks) or
 [build hook](https://docs.netlify.com/build/configure-builds/build-hooks/);
@@ -3423,7 +3439,8 @@ where GitHub Actions builds and deploys it, the workflow also runs on a
 [`repository_dispatch`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#repository_dispatch)
 event, which the webhook creates by a `POST` to
 `https://api.github.com/repos/<owner>/<repo>/dispatches` with
-`{ "event_type": "cms-published" }`:
+`{ "event_type": "cms-published" }`, authenticated by a token that may write
+the repository's contents:
 
 ```yaml
 # .github/workflows/deploy.yml
@@ -3433,6 +3450,10 @@ on:
   repository_dispatch:
     types: [cms-published]
 ```
+
+[@sveltekit-i18n/typegen](https://github.com/sveltekit-i18n/typegen) cannot
+call such a loader, which runs only inside a request, so it types the
+loader's namespace as any key under it.
 
 ### With prerendering and the SSR hand-off
 
@@ -3464,10 +3485,12 @@ browser reads the locale only. It loads what the next route needs itself.
   it again as the page hydrates, which only a deployment with a server
   answers.
 - **A loader that calls a remote `prerender`** runs at build time for a
-  prerendered page, once per argument however many pages call it. SvelteKit
-  inlines each result into the page, so the page hydrates without fetching
-  it, even without a server `load`. A client navigation fetches the static
-  file the build wrote, so a static deployment needs nothing else.
+  prerendered page, once per argument however many pages call it. The
+  snapshot carries what it delivered, as it does any loader's, and without a
+  server `load` SvelteKit inlines each result into the page itself, so the
+  page hydrates without fetching it either way. A client navigation fetches
+  the static file the build wrote, so a static deployment needs nothing else
+  while `inputs` lists every argument a load can ask for.
 
 Without a server `load` — an app that prerenders its universal `load` alone —
 nothing is handed over: the browser loads the locale itself before the page
