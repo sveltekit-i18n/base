@@ -19,6 +19,7 @@ when a `.ts` file is imported from a `.js` module or a plain `<script>`.
 - [Utilities](#utilities)
 - [The parser contract](#the-parser-contract)
 - [TypeScript](#typescript)
+- [Upgrading from 3.4](#upgrading-from-34)
 - [Upgrading from 3.3](#upgrading-from-33)
 - [Upgrading from 3.2](#upgrading-from-32)
 - [Upgrading from 3.1](#upgrading-from-31)
@@ -418,7 +419,11 @@ use the `route` argument for diagnostics:
 
 ##### `routes` (optional)
 
-**Type:** `readonly (string | RegExp | { test: (route: string) => boolean })[]`
+**Type:** `readonly (string | RegExp | ((route: string) => boolean) | { test: (route: string) => boolean })[]`
+
+The object with a `test` method (`Loader.RouteMatcher`) is deprecated: pass a
+predicate instead. It is still honored, and scheduled for removal in the next
+major.
 
 Array of route patterns. Loader will only execute if current route matches one of these patterns. The route is matched without [`basePath`](#basepath).
 
@@ -490,8 +495,8 @@ the loader as `params`, and the loader runs again whenever the params change:
 // '/article/6/comments' => same params, does not run
 ```
 
-- **Only a `RegExp` yields params.** A string route (an exact match) and a
-  custom matcher yield `{}`, and so does a loader without `routes`.
+- **Only a `RegExp` yields params.** A string route (an exact match), a
+  predicate and a custom matcher yield `{}`, and so does a loader without `routes`.
 - **The first matching route decides.** Where several `routes` match, the
   params come from the first one in the array. A group that took no part in the
   match is left out.
@@ -517,24 +522,32 @@ the loader as `params`, and the loader runs again whenever the params change:
 
 Use a non-capturing group (`(?:...)`) where you only need grouping.
 
-**Custom matchers:**
+**Predicates:**
 
-Any value with a `test` method works. It receives the bare route path (e.g.
-`/products/123`), so a matcher that expects a full URL has to be wrapped. Keep
-it pure — a matcher may be consulted more than once per load:
+A function receives the bare route path (e.g. `/products/123`) and returns
+whether the loader runs, so a matcher that expects a full URL has to be
+wrapped. Only `true` is a match and `false` is none. Keep it pure and
+synchronous — a predicate may be consulted more than once per load, and
+anything else it returns (a promise, a function, a string…) is reported
+through the [logger](#loglevel) and reads as no match, as a throw does:
 
 ```javascript
 {
   locale: 'en',
   namespace: 'products',
   routes: [
-    { test: (route) => route.startsWith('/products') },
+    (route) => route.startsWith('/products'),
     // A matcher built for full URLs has to be given an origin:
-    { test: (route) => productPattern.test(new URL(route, 'https://example.com')) },
+    (route) => productPattern.test(new URL(route, 'https://example.com')),
   ],
   loader: async () => (await import('./en/products.json')).default,
 }
 ```
+
+Any value with a `test` method still works as it did (`{ test: (route) =>
+…}`), a function carrying one included, and matches whenever `test` returns a
+truthy value. That form is deprecated and scheduled for removal in the next
+major.
 
 **No routes (global):**
 
@@ -2099,7 +2112,7 @@ What the payload leaves out:
   one loader can capture params but holds no record — after an
   [`invalidate()`](#invalidatelocale-namespace), say.
 - **A loader that cannot be named off-process** — two loaders the config spells
-  the same, or whose only difference is a `RouteMatcher` — stays out of the
+  the same, or whose only difference is a predicate or a `RouteMatcher` — stays out of the
   records. Its data is handed over, and the client runs the loader again.
 - **A literal `__proto__` key**, at any depth — SvelteKit serializes load data
   with `devalue`, which refuses an object carrying one, so keeping it would fail
@@ -3604,7 +3617,7 @@ locale, namespace and routes, used to name the loader outside the process that
 resolved it. A loader never declares one. The same content yields the same id
 on every run and in every process, and a string route and a pattern with the
 same text yield different ids. How a route is **spelled** decides the id, not
-what it matches, and a custom matcher contributes only that it is one. Loaders
+what it matches, and a predicate or a custom matcher contributes only that it is one. Loaders
 whose content would give them the same id get `null` instead.
 
 ---
@@ -4187,6 +4200,49 @@ letting the constructor's inference stand.
 
 For type-safe translation keys, supply a [`schema`](#schema); the wider
 TypeScript patterns live in [Best Practices](https://github.com/sveltekit-i18n/lib/tree/master/docs/BEST_PRACTICES.md#typescript-patterns).
+
+### Matcher
+
+```typescript
+type Matcher<A extends [string, ...unknown[]]> = string | RegExp | ((...args: A) => boolean);
+```
+
+A value that decides whether something is wanted, by the arguments the tuple
+`A` names. A string matches only an equal first argument. A `RegExp` is
+tested against the first argument without state: each test starts at index 0
+and never moves the pattern's `lastIndex`, so a `g` pattern matches
+anywhere, as one without the flag does, and a `y` pattern stays anchored at
+the start. A predicate is given every argument and matches only when it
+returns `true`.
+
+A loader route is one, given the bare route path (see [`routes`](#routes-optional)):
+
+```typescript
+import type { Matcher } from '@sveltekit-i18n/base';
+
+const products: Matcher<[route: string]> = (route) => route.startsWith('/products');
+```
+
+---
+
+## Upgrading from 3.4
+
+A 3.4 config loads in 3.5 as it is. What behaves differently:
+
+**`Loader.Route` takes a function.** A route may now be a predicate, so code
+that reads the routes of a loader off its types (`Loader.LoaderModule`, or
+`Loader.Resolved`, what [`resolveLoaders()`](#resolveloadersloaders-sanitizelocales) returns) and calls `test`
+on every route that is neither a string nor a `RegExp` no longer compiles: it
+has to handle a function first.
+
+### New
+
+- A predicate in [`routes`](#routes-optional), given the bare route path.
+- [`Matcher`](#matcher), the type of a value that decides by a string, a `RegExp` or a predicate, which `Loader.Route` is built from.
+
+### Deprecated
+
+- `Loader.RouteMatcher`, the object with a `test` method: pass a predicate instead. A function carrying `test` still reads as one. It is scheduled for removal in the next major.
 
 ---
 
