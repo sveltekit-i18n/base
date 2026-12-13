@@ -477,6 +477,7 @@ Full API documentation: [docs/README.md](https://github.com/sveltekit-i18n/base/
 - 🌐 [sveltekit-i18n.github.io](https://sveltekit-i18n.github.io) – The documentation site, with a live playground
 - 📖 [Full API Documentation](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md) – Complete reference
 - 📚 [Main Library Docs](https://github.com/sveltekit-i18n/lib/tree/master/docs/INDEX.md) – Guides, tutorials, and best practices
+- ⬆️ [Upgrading from v2](https://github.com/sveltekit-i18n/lib/blob/master/docs/TROUBLESHOOTING.md#upgrading-from-v2) – The first-day errors, and the [migration table](https://github.com/sveltekit-i18n/lib/blob/master/docs/README.md#migrating-from-v2) of each v2 member
 - 🎨 [Parsers](https://github.com/sveltekit-i18n/parsers) – Available parsers and how to create your own
 - 📊 [Parser benchmark](https://github.com/sveltekit-i18n/parsers/blob/master/BENCH.md) – The parsers' size, speed and heap, measured beside each other
 - 💡 [Examples](https://github.com/sveltekit-i18n/lib/tree/master/examples) – Real-world usage examples
