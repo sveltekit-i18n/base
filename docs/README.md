@@ -1186,7 +1186,9 @@ The core reads `schema` alone. Another member of `Register` is another
 package's: [@sveltekit-i18n/typegen](https://github.com/sveltekit-i18n/typegen)
 also registers `tree`, the same keys nested by segment, which
 [`extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access)
-reads (see [TypeScript](#typescript)).
+reads (see [TypeScript](#typescript)), and a generator may register
+`documents`, the keys that hold a document of a rich-text extension, which
+that extension's `<T>` reads (see [Document detection](#document-detection)).
 
 **Or state it per instance.** Only the type of the slot is read — nothing
 reads the value at runtime — so a config may carry an empty value, as long as
@@ -1466,6 +1468,10 @@ pipe throws at construction, with `extension-html` 3.0.3 or later; an older
 has the details, and
 [lib's examples](https://github.com/sveltekit-i18n/lib/tree/master/examples#extensions)
 run each one.
+
+An extension that renders a structured value rather than a string also ships
+a detector for a schema generator: see
+[Document detection](#document-detection).
 
 ---
 
@@ -4222,6 +4228,49 @@ letting the constructor's inference stand.
 For type-safe translation keys, supply a [`schema`](#schema); the wider
 TypeScript patterns live in [Best Practices](https://github.com/sveltekit-i18n/lib/tree/master/docs/BEST_PRACTICES.md#typescript-patterns).
 
+### Document detection
+
+A `schema` key is a message: a value the parser reads. An extension that
+renders a structured value instead (a rich-text tree, kept in the catalogue as
+arrays and objects) needs its keys told apart from those, and a schema
+generator cannot know such a format by itself. `Extension.Documents` is the
+**build-time** half of such an extension: given a translation value, it says
+whether the value is a document of its format. **The core never calls it.**
+
+```typescript
+import type { Extension } from '@sveltekit-i18n/base';
+
+// The extension exposes this as a named export beside the extension itself:
+declare const documentsFactory: Extension.DocumentsFactory<{ keys?: string[] }>;
+
+const documents: Extension.Documents = documentsFactory();
+
+const leaves = documents(
+  [{ type: 'paragraph', children: [{ text: 'Hello {name}' }] }],
+  { key: 'intro.welcome', locale: 'en' },
+);
+// ['0.children.0.text']
+```
+
+A document yields the paths of its text leaves, relative to the document and
+joined by dots as [`preprocess: 'full'`](#preprocess), the default, joins
+them, so under it `intro.welcome` and `0.children.0.text` make the key that
+leaf has in `translations`. Any other value yields `null` rather than throwing —
+translation values are arbitrary data. The second argument
+(`Extension.DocumentsContext`, `{ key, locale }`) names the value read, for a
+detector whose options list its keys.
+
+Like an extractor, it is built by a factory (`Extension.DocumentsFactory`)
+from options, and shipped as an export of its own, which a bundle that never
+reaches it drops. Name it `documentsFactory`: that is the export
+[@sveltekit-i18n/typegen](https://github.com/sveltekit-i18n/typegen) reads
+unless told another.
+
+What a generator does with the answer is its own: typegen registers each
+document's key, with the payload its text leaves take together, as
+`SvelteKitI18n.Register['documents']`, beside [`schema`](#schema), which keeps
+its keys, and the extension's `<T>` reads it there.
+
 ### Matcher
 
 ```typescript
@@ -4261,6 +4310,7 @@ has to handle a function first.
 - A predicate in [`routes`](#routes-optional), given the bare route path.
 - [`Matcher`](#matcher), the type of a value that decides by a string, a `RegExp` or a predicate, which `Loader.Route` is built from.
 - [`fallbackLocales(locale?)`](#fallbacklocaleslocale) on the instance, the locales a key missing from a locale is read in, for code that reads the tables itself.
+- `Extension.Documents`, `Extension.DocumentsFactory` and `Extension.DocumentsContext`, the types of the [detector](#document-detection) a rich-text extension ships for a schema generator.
 
 ### Deprecated
 

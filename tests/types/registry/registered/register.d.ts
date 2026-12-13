@@ -6,8 +6,13 @@ interface TranslationSchema {
   'home.greeting': { name: string };
 }
 
+interface TranslationDocuments {
+  'home.intro': { name: string };
+}
+
 declare namespace SvelteKitI18n {
   interface Register {
     schema: TranslationSchema;
+    documents: TranslationDocuments;
   }
 }
