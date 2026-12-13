@@ -557,7 +557,7 @@ const asList = <V>(value: V | readonly V[]): readonly V[] => (Array.isArray(valu
 export const unique = <V>(values: readonly V[]): V[] => Array.from(new Set(values));
 
 // Tagged by form, so a string route and a pattern with the same text differ. A
-// matcher's behavior cannot be read — only that it is one.
+// matcher's or a predicate's behavior cannot be read — only that it is one.
 const describeRoute = (route: Loader.Route): string => {
   if (typeof route === 'string') return `s:${route}`;
 
@@ -904,9 +904,24 @@ const withoutMatchState = (input: RegExp) => (
     : input
 );
 
+// Only `true` matches. What else a predicate returns is reported as a throw is;
+// a promise is caught first, so an async predicate never rejects unhandled.
+const predicateMatches = (result: unknown): boolean => {
+  if (typeof result === 'boolean') return result;
+
+  const thenable = (typeof result === 'object' || typeof result === 'function') && result !== null
+    && typeof (result as { then?: unknown }).then === 'function';
+
+  if (thenable) Promise.resolve(result).catch(() => {});
+
+  throw new TypeError(`A route predicate must return \`true\` or \`false\`, not ${thenable ? 'a promise' : `a value of type '${typeof result}'`}.`);
+};
+
 // A match yields the named groups of a pattern, copied onto a plain object
 // (a match's `groups` has a null prototype) without the groups that did not
-// take part. A string route and a matcher yield none. `undefined` is no match.
+// take part. A string route, a predicate and a matcher yield none. `undefined`
+// is no match. A function carrying `test` is a matcher, as it was before a
+// predicate was a route.
 export const matchRoute = (route: string) => (input: Loader.Route): Loader.Params | undefined => {
   try {
     if (typeof input === 'string') return input === route ? {} : undefined;
@@ -922,7 +937,11 @@ export const matchRoute = (route: string) => (input: Loader.Route): Loader.Param
       );
     }
 
-    return input.test(route) ? {} : undefined;
+    if (typeof input === 'function' && typeof (input as Partial<Loader.RouteMatcher>).test !== 'function') {
+      return predicateMatches(input(route)) ? {} : undefined;
+    }
+
+    return (input as Loader.RouteMatcher).test(route) ? {} : undefined;
   } catch (error) {
     logError('Invalid route config!', error);
   }

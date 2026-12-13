@@ -277,6 +277,20 @@ export namespace Extension {
     : Instance;
 }
 
+/**
+ * What decides whether a value is wanted: a string equal to the first
+ * argument, a `RegExp` that matches it, or a predicate given every argument.
+ *
+ * - A string matches only the exact same string.
+ * - A `RegExp` is tested without state: each test starts at index 0 and never
+ *   moves the pattern's `lastIndex`, so a `g` pattern matches anywhere, as one
+ *   without the flag does, and a `y` pattern stays anchored at the start.
+ * - A predicate matches only when it returns `true`. Where the core evaluates
+ *   one (a loader route), anything else it returns, a promise included, is
+ *   reported and does not match, as is a throw.
+ */
+export type Matcher<A extends [string, ...unknown[]]> = string | RegExp | ((...args: A) => boolean);
+
 export namespace Loader {
   export type Key = string;
 
@@ -284,14 +298,22 @@ export namespace Loader {
 
   /**
    * Anything with a `test` method can act as a route matcher. It receives the
-   * bare route path (e.g. `/products/123`) without `config.basePath`, so a matcher built around a full
-   * URL has to be wrapped in a predicate that supplies the origin itself.
+   * bare route path (e.g. `/products/123`) without `config.basePath`.
+   *
+   * @deprecated Pass a predicate instead: `(route) => matcher.test(route)`.
+   * Still honored; scheduled for removal in the next major.
    */
   export type RouteMatcher = {
     test: (route: string) => boolean;
   };
 
-  export type Route = string | RegExp | RouteMatcher;
+  /**
+   * A route: an exact pathname, a `RegExp` or a predicate, each given the bare
+   * route path (e.g. `/products/123`) without `config.basePath`, so a matcher
+   * built around a full URL has to be wrapped in a predicate that supplies the
+   * origin itself.
+   */
+  export type Route = Matcher<[route: string]> | RouteMatcher;
 
   /** The named capture groups a route pattern matched, by name. */
   export type Params = Record<string, string>;
@@ -314,7 +336,7 @@ export namespace Loader {
     /**
      * The named capture groups of the first route pattern in `routes` that
      * matched `route` – `{}` for a loader without `routes`, for a string route
-     * and for a `RouteMatcher`. A loader runs again when they change.
+     * and for a predicate or a `RouteMatcher`. A loader runs again when they change.
      */
     params: Params;
   };
@@ -343,7 +365,7 @@ export namespace Loader {
     */
     loader: T;
     /**
-    * Define routes this loader should be triggered for. You can use Regular expressions or any object with a `test` method too. For example `[/\/.ome/]` will be triggered for `/home` and `/rome` route as well (but still only once per set of params, unless the loader sets `cache: false`). The routes are matched without `config.basePath`. Leave this `undefined` in case you want to load this module with any route (useful for common translations).
+    * Define routes this loader should be triggered for. You can use Regular expressions or a predicate too, which matches only when it returns `true` (see `Matcher`). For example `[/\/.ome/]` will be triggered for `/home` and `/rome` route as well (but still only once per set of params, unless the loader sets `cache: false`). The routes are matched without `config.basePath`. Leave this `undefined` in case you want to load this module with any route (useful for common translations).
     *
     * Named capture groups in a route `RegExp` are load parameters: their matches reach the loader as `Props.params`, and the loader runs again when they change, its data replacing what it delivered for the previous ones. Use a non-capturing group (`(?:...)`) where you only need grouping.
     */
@@ -397,8 +419,8 @@ export namespace Loader {
      * Names this loader outside the process that resolved it, derived by base
      * from the loader's locale, namespace and routes – never declared by a
      * loader. Equal for equal content, across processes. `null` when another
-     * loader resolves to the same content (a `RouteMatcher` contributes its
-     * form, not its behavior), so the name would not tell the two apart.
+     * loader resolves to the same content (a predicate or a `RouteMatcher`
+     * contributes its form, not its behavior), so the name would not tell the two apart.
      */
     id: string | null;
   };

@@ -1,9 +1,9 @@
 import * as devalue from 'devalue';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import i18n from '../../src/index.js';
-import type { Config, Extension, I18n, Loader, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
+import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
 import { logger, loggerFactory, setLogger } from '../../src/logger.js';
-import { configLocales, maskOutputKeys, maskTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
+import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
@@ -2055,6 +2055,28 @@ describe('i18n instance', () => {
     expect(instance.translations['en']['common.greeting']).toBe('Hello');
     // The matcher may be consulted more than once per load — it is given the
     // bare route path every time, never a full URL.
+    expect(Array.from(new Set(seen))).toEqual(['/about', '/products/123']);
+  });
+  it('matches `routes` through a predicate', async () => {
+    const seen: string[] = [];
+    const instance = new i18n({
+      parser,
+      log,
+      loaders: [
+        {
+          namespace: 'common',
+          locale: 'en',
+          routes: [(route: string) => { seen.push(route); return route.startsWith('/products'); }],
+          loader: async () => ({ greeting: 'Hello' }),
+        },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/about');
+    expect(instance.translations['en']).toBeUndefined();
+
+    await instance.loadTranslations('en', '/products/123');
+    expect(instance.translations['en']['common.greeting']).toBe('Hello');
     expect(Array.from(new Set(seen))).toEqual(['/about', '/products/123']);
   });
   it('reports a non-string loader key without throwing', async () => {
@@ -10729,18 +10751,62 @@ describe('utils', () => {
     expect(testRoute('/shop/cart')(matcher)).toBe(true);
     expect(testRoute('/about')(matcher)).toBe(false);
   });
-  it('reports a route that carries no `test` method', () => {
+  it('matches a route through a predicate', () => {
+    const predicate = (route: string) => route.startsWith('/shop');
+
+    expect(testRoute('/shop/cart')(predicate)).toBe(true);
+    expect(testRoute('/about')(predicate)).toBe(false);
+
+    // A predicate yields no params, as a matcher yields none.
+    expect(routeParams([predicate], '/shop/cart')).toEqual({});
+    expect(capturesParams([predicate])).toBe(false);
+  });
+  it('reports a predicate that throws, as a non-match', () => {
     const { captured, restore } = captureLogs();
+    const boom = new Error('predicate boom');
 
     try {
-      // A bare predicate is not a `Loader.Route` — it has to be reported, not
-      // dropped without a trace.
-      expect(testRoute('/contact')(((route: string) => route === '/contact') as any)).toBe(false);
+      expect(testRoute('/contact')(() => { throw boom; })).toBe(false);
     } finally {
       restore();
     }
 
-    expect(captured.error.some(({ message }) => message.includes('Invalid route config!'))).toBe(true);
+    const reported = captured.error.find(({ message }) => message.includes('Invalid route config!'));
+
+    expect(reported?.error).toBe(boom);
+  });
+  it('reports an async predicate, as a non-match', async () => {
+    const { captured, restore } = captureLogs();
+    const unhandled = vi.fn();
+
+    process.on('unhandledRejection', unhandled);
+
+    try {
+      expect(testRoute('/contact')((async () => { throw new Error('async boom'); }) as any)).toBe(false);
+      expect(testRoute('/contact')((async () => true) as any)).toBe(false);
+
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      restore();
+    }
+
+    expect(captured.error.filter(({ message }) => message.includes('Invalid route config!'))).toHaveLength(2);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+  it('reports a predicate that returns anything but a boolean, as a non-match', () => {
+    const { captured, restore } = captureLogs();
+
+    try {
+      // An uncalled factory hands back the predicate it would build.
+      expect(testRoute('/contact')((() => (route: string) => route === '/contact') as any)).toBe(false);
+      expect(testRoute('/contact')((() => '/contact') as any)).toBe(false);
+      expect(testRoute('/contact')(() => false)).toBe(false);
+    } finally {
+      restore();
+    }
+
+    expect(captured.error.filter(({ message }) => message.includes('Invalid route config!'))).toHaveLength(2);
   });
   it('rejects a route that is not a pattern instead of coercing it', () => {
     const { captured, restore } = captureLogs();
@@ -10886,6 +10952,25 @@ describe('utils', () => {
     expect(first?.id).toBeNull();
     expect(second?.id).toBeNull();
     expect(other?.id).toBe('["en","nav",["m"]]');
+  });
+  it('`resolveLoaders` describes a predicate by its form, as a matcher', () => {
+    const loader = async () => ({});
+
+    const [first, second, other] = resolveLoaders([
+      { locale: 'en', namespace: 'home', routes: [(route: string) => route === '/'], loader },
+      { locale: 'en', namespace: 'home', routes: [(route: string) => route === '/about'], loader },
+      { locale: 'en', namespace: 'nav', routes: [() => true], loader },
+    ]);
+
+    expect(first?.id).toBeNull();
+    expect(second?.id).toBeNull();
+    expect(other?.id).toBe('["en","nav",["m"]]');
+  });
+  it('types a route as a `Matcher` of the route', () => {
+    expectTypeOf<Matcher<[route: string]>>().toExtend<Loader.Route>();
+    expectTypeOf<(route: string) => boolean>().toExtend<Loader.Route>();
+    expectTypeOf<(route: number) => boolean>().not.toExtend<Loader.Route>();
+    expectTypeOf<(key: string, value: unknown) => boolean>().toExtend<Matcher<[key: string, value: unknown]>>();
   });
   it('`resolveLoaders` sanitizes each locale, as `sanitizeLocales` asks', () => {
     const loader = async () => ({});
