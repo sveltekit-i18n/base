@@ -17,6 +17,8 @@ i18n.t('home.greeting');
 i18n.t('home.greeting', { name: 1 });
 // @ts-expect-error an unknown key through `l`
 i18n.l('en', 'home.nope');
+// @ts-expect-error a registered document is no key of `t`
+i18n.t('home.intro', { name: 'Ada' });
 
 assert<Equal<Schema.Registered, TranslationSchema>>();
 assert<Equal<Schema.FromInstance<typeof i18n>, TranslationSchema>>();

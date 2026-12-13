@@ -10376,6 +10376,22 @@ describe('type inference', () => {
     expect(instance).toBeInstanceOf(i18n);
   });
 
+  it('describes a document detector without pulling one into the core', () => {
+    // A detector is built from options, as an extractor is, and reads a
+    // translation value of any shape.
+    const factory: Extension.DocumentsFactory<{ keys?: string[] }> = (options) =>
+      (value, { key }) => (Array.isArray(value) && options?.keys?.includes(key) !== false ? ['0.children.0.text'] : null);
+    const documents: Extension.Documents = factory({ keys: ['intro.welcome'] });
+
+    expectTypeOf(documents).parameters.toEqualTypeOf<[unknown, Extension.DocumentsContext]>();
+    expectTypeOf(documents).returns.toEqualTypeOf<readonly string[] | null>();
+    expectTypeOf<Extension.DocumentsContext>().toEqualTypeOf<{ key: string; locale: string }>();
+
+    expect(documents([], { key: 'intro.welcome', locale: 'en' })).toEqual(['0.children.0.text']);
+    expect(documents([], { key: 'intro.title', locale: 'en' })).toBeNull();
+    expect(documents('text', { key: 'intro.welcome', locale: 'en' })).toBeNull();
+  });
+
   it('describes extracted params without pulling an extractor into the core', () => {
     // `name` is the only thing a message always yields; everything else is a
     // refinement a parser may or may not be able to prove.

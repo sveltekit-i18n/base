@@ -275,6 +275,29 @@ export namespace Extension {
       ? Apply<O, Instance>
       : Head extends T<any, infer Out> ? Out : Instance, Rest>
     : Instance;
+
+  /** What a `Documents` detector is told about the value it reads. */
+  export type DocumentsContext = { key: Loader.Key; locale: Config.Locale };
+
+  /**
+   * Tells whether a translation value is a document of the extension's
+   * format. This is the BUILD-TIME half of an extension that renders
+   * structured values (a rich-text tree) rather than strings: a schema
+   * generator calls it on the objects and lists of the catalogue, seeded or
+   * loaded, and the core never does.
+   *
+   * A document yields the paths of its text leaves, relative to it and
+   * dot-joined as `preprocess: 'full'` joins them; anything else yields
+   * `null` rather than throwing – translation values are arbitrary data.
+   */
+  export type Documents = (value: unknown, context: DocumentsContext) => readonly string[] | null;
+
+  /**
+   * Builds a `Documents` from options. An extension ships it as a named
+   * export beside the extension itself, `documentsFactory` by convention,
+   * which a bundle that never reaches it drops.
+   */
+  export type DocumentsFactory<O = unknown> = (options?: O) => Documents;
 }
 
 /**
@@ -596,9 +619,10 @@ declare global {
     /**
      * The app's type registry, filled by a generated global script
      * (`interface Register { schema: TranslationSchema }`). Its `schema` types
-     * every instance whose config states none. Every copy of the core declares
-     * it empty, and a library never registers: the registry covers the whole
-     * program.
+     * every instance whose config states none, and is the one member the core
+     * reads: any other (`tree`, `documents`) is read by the extension it is
+     * registered for. Every copy of the core declares it empty, and a library
+     * never registers: the registry covers the whole program.
      */
     // eslint-disable-next-line @typescript-eslint/no-empty-object-type
     interface Register {}
