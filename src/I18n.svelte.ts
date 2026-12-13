@@ -333,6 +333,19 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     };
   });
 
+  /**
+   * The locales a key missing from `locale` is read in, in order and without
+   * `locale` itself, each as `sanitizeLocales` spells it. Without `locale`,
+   * those of the active one. Empty when the config states no `fallbackLocale`,
+   * `locale` is it or there is no locale to read.
+   */
+  fallbackLocales = (locale?: Config.LocaleInput<LocaleUnion>): Config.LocaleInput<LocaleUnion>[] => {
+    const fallbackLocale = this.#config?.fallbackLocale;
+    const [target = locale] = locale === undefined ? [this.#locale] : this.#sanitize(locale);
+
+    return fallbackLocale && target && fallbackLocale !== target ? [fallbackLocale] : [];
+  };
+
   // -- configuration ----------------------------------------------------------
 
   /** Applies a config and returns the `initLocale` load. The public entry is `loadConfig`. */
