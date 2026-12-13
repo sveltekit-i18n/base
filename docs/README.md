@@ -1729,6 +1729,26 @@ serves — its loaders and `translations` — not against this list.
 
 ---
 
+### `fallbackLocales(locale?)`
+
+**Returns:** `string[]` (reactive)
+
+The locales a key missing from `locale` is read in, in order and without
+`locale` itself, each as [`sanitizeLocales`](#sanitizelocales) spells it.
+Without an argument, those of the active locale. The list holds the config's
+[`fallbackLocale`](#fallbacklocale), and is empty when the config states none,
+when `locale` is it, and while no locale is active and none is given.
+`loadConfig()` changes it. An extension that reads the tables itself reads it
+to fall back as `t` and `l` do:
+
+```ts
+const read = (locale: string, namespace: string) => [locale, ...i18n.fallbackLocales(locale)]
+  .map((each) => i18n.rawTranslations[each]?.[namespace])
+  .find((value) => value !== undefined);
+```
+
+---
+
 ### `loading`
 
 **Type:** `boolean` (reactive)
@@ -3985,8 +4005,9 @@ i18n.locale;  // 'en' | 'de' | 'cs' | 'sk' | (string & {}) | undefined
 
 The union narrows **inputs** — `setLocale()`, `loadTranslations()`,
 `loadNamespace()`, `preload()`, `invalidate()`, the first argument of `l()`,
-and assignment to [`locale`](#locale) — and the **reads** [`locale`](#locale)
-and [`locales`](#locales). The
+the argument of [`fallbackLocales()`](#fallbacklocaleslocale), and
+assignment to [`locale`](#locale) — and the **reads** [`locale`](#locale),
+[`locales`](#locales) and what `fallbackLocales()` returns. The
 [translation tables](#translations--rawtranslations) are not narrowed: they
 stay plain `string`-keyed records.
 
@@ -4239,6 +4260,7 @@ has to handle a function first.
 
 - A predicate in [`routes`](#routes-optional), given the bare route path.
 - [`Matcher`](#matcher), the type of a value that decides by a string, a `RegExp` or a predicate, which `Loader.Route` is built from.
+- [`fallbackLocales(locale?)`](#fallbacklocaleslocale) on the instance, the locales a key missing from a locale is read in, for code that reads the tables itself.
 
 ### Deprecated
 

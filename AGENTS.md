@@ -107,7 +107,8 @@ repositories:
   and `snapshot()` in the browser) — a `.svelte.ts` module compiled by the CONSUMER's
   bundler, not at publish time. The public surface is one reactive instance:
   properties (`locale`, `locales`, `loading`, `initialized`, `translations`,
-  `rawTranslations`), reactive functions (`t`, `l`), promise-returning
+  `rawTranslations`), reactive functions (`t`, `l`), `fallbackLocales`, which
+  is reactive when called, promise-returning
   methods (`loadTranslations`, `preload`, `loadNamespace`, `loadConfig`,
   `setLocale`, `setRoute`) and the synchronous `addTranslations`, `snapshot`, `hydrate`,
   `invalidate` and `destroy`.
@@ -391,9 +392,10 @@ repositories:
   (`I18n<ParserParams, ParserOutput, TranslationSchema, LocaleUnion>`), not an
   intersection. The loader locales, `initLocale`, `fallbackLocale` and
   `translations` keys a config spells narrow the inputs (`setLocale`,
-  `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`, assigning
-  `locale`) and the reads (`locale`, `locales`) alike; the translation tables
-  stay `string`-keyed. The union stays OPEN (`L | (string & {})`) — a completion
+  `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`,
+  `fallbackLocales`, assigning `locale`) and the reads (`locale`,
+  `locales`, the locales `fallbackLocales` returns) alike; the translation
+  tables stay `string`-keyed. The union stays OPEN (`L | (string & {})`) — a completion
   hint, never a constraint, since a locale can arrive from a URL, a cookie or
   an `Accept-Language` header — and that openness is what keeps a narrowed
   instance assignable to and from a plain `I18n`. One dynamic source degrades

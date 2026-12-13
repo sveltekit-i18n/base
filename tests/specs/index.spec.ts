@@ -434,6 +434,29 @@ describe('i18n instance', () => {
       );
     });
   });
+  it('`fallbackLocales()` lists the locales a missing key is read in', async () => {
+    const instance = new i18n({ loaders, parser });
+
+    expect(instance.fallbackLocales()).toEqual([]);
+    expect(instance.fallbackLocales('cs')).toEqual([]);
+
+    await instance.loadConfig({ loaders, parser, fallbackLocale: 'EN', sanitizeLocales: (locale) => locale.toLowerCase() });
+
+    expect(instance.locale).toBeUndefined();
+    expect(instance.fallbackLocales()).toEqual([]);
+    expect(instance.fallbackLocales('')).toEqual([]);
+    expect(instance.fallbackLocales('CS')).toEqual(['en']);
+    expect(instance.fallbackLocales('EN')).toEqual([]);
+
+    await instance.loadTranslations('en', '');
+
+    expect(instance.locale).toBe('en');
+    expect(instance.fallbackLocales()).toEqual([]);
+
+    await instance.loadConfig({ loaders, parser });
+
+    expect(instance.fallbackLocales('cs')).toEqual([]);
+  });
   it('`fallbackLocale` is used instead of an unknown locale', async () => {
     const fallbackLocale = resolved.find(({ locale }) => locale.toLowerCase() !== initLocale.toLowerCase())?.locale;
 
