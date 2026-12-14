@@ -2128,7 +2128,9 @@ async function openEditor() {
 
 Requests a locale. If a route is already set the load starts immediately;
 otherwise it fires when the route arrives. A locale nothing serves (no loader,
-no translations, no `fallbackLocale` match) resolves without changing anything;
+no translations, and no served locale under [`defaultLocale`](#defaultlocale)
+or, in a config without it, [`fallbackLocale`](#fallbacklocale)) resolves
+without changing anything;
 until the instance knows a locale — before a config is loaded — every request
 is kept, for the config to serve. A loader's `redirect()` or `error()` below
 500 rejects the call and undoes it: the requested locale, the route and the
