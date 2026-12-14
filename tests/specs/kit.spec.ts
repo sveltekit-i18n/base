@@ -4210,6 +4210,28 @@ describe('/kit', () => {
       expect(await locale('https://preview.test/', 'sk')).toBe('de');
     });
 
+    it.skipIf(BROWSER)('reads a fallbackLocale map on a host it lists: the host\'s first in place of `*`, and the list of the locale it negotiated', async () => {
+      const tables: Record<string, Record<string, string>> = { en: { a: 'en a', b: 'en b', c: 'en c' }, cs: { a: 'cs a', b: 'cs b' }, de: { a: 'de a' } };
+      const { load } = hosted({}, {
+        loaders: Object.keys(tables).map((locale) => ({ locale, namespace: 'common', loader: () => Promise.resolve(tables[locale]) })),
+        fallbackLocale: { de: ['cs', 'en'], '*': 'de' },
+      });
+      const locale = async (href: string, lang: string) => (await load(at(href, { lang, isDataRequest: true }))).i18n.locale;
+
+      expect(await locale('https://example.com/', 'fr')).toBe('en');
+      expect(await locale('https://example.cz/', 'fr')).toBe('cs');
+      expect(await locale('https://preview.test/', 'fr')).toBe('de');
+
+      const page = await load(at('https://example.com/', { lang: 'de' }));
+
+      expect(page.i18n.locale).toBe('de');
+      expect(Object.keys(page.i18n.translations ?? {}).sort()).toEqual(['cs', 'de', 'en']);
+
+      const { i18n } = await load({ ...universalEvent('/', wire(page)), url: new URL('https://example.com/') });
+
+      expect(['a', 'b', 'c', 'd'].map((key) => i18n.t(`common.${key}`))).toEqual(['de a', 'cs b', 'en c', 'common.d']);
+    });
+
     it('reads no hostname in delocalize without a map', () => {
       const { delocalize } = setup();
       const url = new URL('https://example.cz/about');
