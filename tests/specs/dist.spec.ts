@@ -86,13 +86,14 @@ describe('published artifact', () => {
     // specifier is a variable so that TypeScript leaves the self-reference to
     // Node instead of demanding a `rootDir`.
     const specifier = '@sveltekit-i18n/base/utils';
-    const { loggerFactory, matchLocale, resolveLoaders, sanitizeLocales, textDirection, toDotNotation } = await import(specifier);
+    const { loggerFactory, matchLoaders, matchLocale, resolveLoaders, sanitizeLocales, textDirection, toDotNotation } = await import(specifier);
     const messages: string[] = [];
 
     expect(toDotNotation({ user: { name: 'Name' } })).toEqual({ 'user.name': 'Name' });
     expect(sanitizeLocales('en-us', null)).toEqual(['en-US']);
     expect(matchLocale('en-GB,cs;q=0.8', ['cs', 'en'])).toBe('en');
     expect(resolveLoaders([{ locale: ['en-us', 'cs'], namespace: 'common', loader: async () => ({}) }]).map(({ locale }: { locale: string }) => locale)).toEqual(['en-US', 'cs']);
+    expect(matchLoaders({ loaders: [{ locale: 'en', namespace: 'post', routes: [/^\/posts\/(?<id>\d+)$/], loader: async () => ({}) }] }, 'en', '/posts/7').map(({ params }: { params: unknown }) => params)).toEqual([{ id: '7' }]);
     expect(textDirection('ar-EG')).toBe('rtl');
     expect(textDirection('en')).toBe('ltr');
 

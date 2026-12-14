@@ -1042,6 +1042,70 @@ export const routeParams = (routes: readonly Loader.Route[] | undefined, route: 
   return routes.reduce<Loader.Params | undefined>((found, input) => found ?? match(input), undefined);
 };
 
+/** The loaders of `locale` and of `fallbacks` among `loaders`, in their order. */
+export const localeLoaders = (
+  loaders: readonly Loader.Resolved[],
+  locale: Config.Locale,
+  fallbacks: readonly Config.Locale[],
+): Loader.Resolved[] => loaders.filter((loader) => loader.locale === locale || fallbacks.includes(loader.locale));
+
+/** Those of `loaders` whose routes match `route`, each with the params the route yields for it. */
+export const routeLoaders = (loaders: readonly Loader.Resolved[], route: string): Loader.Match[] => loaders.flatMap((loader) => {
+  const params = routeParams(loader.routes, route);
+
+  return params ? [{ loader, params }] : [];
+});
+
+/**
+ * The locale a request for `requested`, as each of them spells it, selects
+ * among `served`: the one it names, else what `defaultLocale` gives it, else,
+ * in a config without one, the first served that `fallbackLocale` lists for
+ * every locale.
+ */
+export const selectLocale = (
+  requested: readonly Config.Locale[],
+  served: readonly Config.Locale[],
+  defaultLocale: Config.DefaultLocale,
+  fallbackLocale: Config.FallbackLocale,
+): Config.Locale | undefined => {
+  const match = served.find((known) => requested.includes(known));
+
+  if (match) return match;
+
+  if (defaultLocale) return defaultLocaleOf(defaultLocale, requested, served);
+
+  return listedForAll(fallbackLocale).find((locale) => served.includes(locale));
+};
+
+/**
+ * The loaders a load of `locale` on `route` runs for `config`, in `loaders`
+ * order, each with the params its routes yield: those of the locale the
+ * request selects and of its fallbacks whose routes match. `route` is the
+ * path without `config.basePath`, as a loader receives it.
+ */
+export const matchLoaders = (
+  config: Pick<Config.T<any, any>, 'loaders' | 'sanitizeLocales' | 'defaultLocale' | 'fallbackLocale' | 'translations'>,
+  locale: Config.Locale,
+  route: string,
+): Loader.Match[] => {
+  if (!locale) return [];
+
+  const sanitize = sanitizerFactory(config.sanitizeLocales);
+  const loaders = resolveLoaders(config.loaders, config.sanitizeLocales);
+  const selected = selectLocale(
+    sanitize(locale),
+    configLocales(config, loaders),
+    sanitizeSelection(config.defaultLocale, sanitize),
+    sanitizeSelection(config.fallbackLocale, sanitize, true),
+  );
+
+  if (selected === undefined) return [];
+
+  const fallbacks = fallbackLocalesOf(sanitizeSelection(config.fallbackLocale, sanitize, true), selected);
+
+  return routeLoaders(localeLoaders(loaders, selected, fallbacks), route);
+};
+
 // Whether a route can yield params: a pattern with a named group. Read off an
 // empty match of the pattern made optional, whose `groups` names every group.
 const namesGroups = (input: Loader.Route): boolean => {

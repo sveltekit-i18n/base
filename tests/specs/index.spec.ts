@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import i18n from '../../src/index.js';
 import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
 import { logger, loggerFactory, setLogger } from '../../src/logger.js';
-import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
+import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
@@ -10922,10 +10922,11 @@ describe('utils', () => {
     expect(publicUtils.toDotNotation).toBe(toDotNotation);
     expect(publicUtils.sanitizeLocales).toBe(sanitizeLocales);
     expect(publicUtils.matchLocale).toBe(matchLocale);
+    expect(publicUtils.matchLoaders).toBe(matchLoaders);
     expect(publicUtils.resolveLoaders).toBe(resolveLoaders);
     expect(publicUtils.textDirection).toBe(textDirection);
     expect(publicUtils.loggerFactory).toBe(loggerFactory);
-    expect(Object.keys(publicUtils).sort()).toEqual(['loggerFactory', 'matchLocale', 'resolveLoaders', 'sanitizeLocales', 'textDirection', 'toDotNotation']);
+    expect(Object.keys(publicUtils).sort()).toEqual(['loggerFactory', 'matchLoaders', 'matchLocale', 'resolveLoaders', 'sanitizeLocales', 'textDirection', 'toDotNotation']);
     expectTypeOf(publicUtils.toDotNotation).toEqualTypeOf<DotNotation.T>();
   });
 
@@ -11139,6 +11140,72 @@ describe('utils', () => {
     const reported = captured.error.find(({ message }) => message.includes('Invalid route config!'));
 
     expect(reported?.error).toBe(boom);
+  });
+  it('`matchLoaders` names the loaders a load runs, with the params of the route', async () => {
+    const calls: string[] = [];
+    const entry = (namespace: string, locale: string, routes?: Loader.Route[]) => ({
+      namespace,
+      locale,
+      routes,
+      loader: async ({ locale: loaded, params }: Loader.Props) => {
+        calls.push(`${loaded}:${namespace}:${JSON.stringify(params ?? {})}`);
+
+        return {};
+      },
+    });
+    const config = {
+      loaders: [
+        entry('common', 'en'),
+        entry('common', 'CS'),
+        entry('common', 'de'),
+        entry('article', 'cs', [/^\/articles\/(?<slug>[^/]+)$/, /^\/articles/]),
+        entry('article', 'en', ['/articles/first']),
+        entry('home', 'cs', ['/']),
+      ],
+      fallbackLocale: { cs: ['en'], '*': 'de' },
+    };
+
+    const matches = matchLoaders(config, 'CS', '/articles/first');
+
+    expect(matches.map(({ loader, params }) => `${loader.locale}:${String(loader.namespace)}:${JSON.stringify(params)}`)).toEqual([
+      'en:common:{}',
+      'cs:common:{}',
+      'cs:article:{"slug":"first"}',
+      'en:article:{}',
+    ]);
+    expect(matches.map(({ loader }) => loader.id)).toEqual(resolveLoaders(config.loaders).filter((_, index) => [0, 1, 3, 4].includes(index)).map(({ id }) => id));
+
+    const instance = new i18n({ ...config, parser, log });
+
+    await instance.loadTranslations('cs', '/articles/first');
+
+    expect(calls.sort()).toEqual(matches.map(({ loader, params }) => `${loader.locale}:${String(loader.namespace)}:${JSON.stringify(params)}`).sort());
+    expect(matchLoaders(config, 'cs', '/elsewhere').map(({ loader }) => String(loader.namespace))).toEqual(['common', 'common']);
+  });
+  it('`matchLoaders` selects the locale as a load does', () => {
+    const loader = async () => ({});
+    const loaders = ['en', 'cs', 'de'].map((locale) => ({ namespace: 'common', locale, loader }));
+    const locales = (config: Parameters<typeof matchLoaders>[0], locale: string) => matchLoaders(config, locale, '').map((match) => match.loader.locale);
+
+    expect(locales({ loaders }, 'sk')).toEqual([]);
+    expect(locales({ loaders, fallbackLocale: 'en' }, 'sk')).toEqual(['en']);
+    expect(locales({ loaders, fallbackLocale: 'en' }, 'cs')).toEqual(['en', 'cs']);
+    expect(locales({ loaders, fallbackLocale: 'en', defaultLocale: { sk: 'cs', '*': 'de' } }, 'sk-SK')).toEqual(['en', 'cs']);
+    expect(locales({ loaders, fallbackLocale: 'en', defaultLocale: { sk: 'cs', '*': 'de' } }, 'fr')).toEqual(['en', 'de']);
+    expect(locales({ loaders, fallbackLocale: { de: [] }, defaultLocale: 'de' }, 'fr')).toEqual(['de']);
+    expect(locales({ loaders, translations: { sk: {} }, fallbackLocale: 'en' }, 'sk')).toEqual(['en']);
+    expect(locales({ loaders: [{ namespace: 'common', locale: 'EN', loader }], sanitizeLocales: (locale: string) => locale.toLowerCase() }, 'En')).toEqual(['en']);
+    expect(locales({}, 'en')).toEqual([]);
+  });
+  it('`matchLoaders` names no loader for an empty locale, which no load takes', async () => {
+    const loader = vi.fn(async () => ({}));
+    const config = { parser, loaders: [{ namespace: 'common', locale: 'en', loader }], defaultLocale: 'en' };
+
+    await new i18n(config).loadTranslations('', '');
+
+    expect(loader).not.toHaveBeenCalled();
+    expect(matchLoaders(config, '', '')).toEqual([]);
+    expect(matchLoaders({ ...config, defaultLocale: undefined, fallbackLocale: 'en' }, '', '')).toEqual([]);
   });
   it('`resolveLoaders` settles both namespace spellings into one', () => {
     const loader = async () => ({});

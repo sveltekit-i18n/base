@@ -6,7 +6,7 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeParams, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -292,11 +292,8 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   const records = (locale: string, route: string): Snapshot.LoadRecord[] | undefined => {
     const { loaders } = resolved();
     const fallbacks = fallbackLocalesOf(fallback, locale);
-    const selected = loaders.flatMap((loader) => {
-      const params = loader.locale === locale || fallbacks.includes(loader.locale) ? routeParams(loader.routes, route) : undefined;
-
-      return params ? [{ id: loader.id, signature: paramsSignature(params), cache: loader.cache }] : [];
-    });
+    const selected = routeLoaders(localeLoaders(loaders, locale, fallbacks), route)
+      .map(({ loader, params }) => ({ id: loader.id, signature: paramsSignature(params), cache: loader.cache }));
 
     if (!selected.some(({ cache }) => cache === false)) return undefined;
 
