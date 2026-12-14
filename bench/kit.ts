@@ -42,6 +42,8 @@ it('the negotiation', async () => {
   const headers = {
     'a browser\'s header': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
     'a header that refuses a locale': 'xd, sd;q=0, en;q=0.5',
+    'a header that names no locale served, which the defaults answer': 'fr-FR,fr;q=0.9,it;q=0.8',
+    'a header that names no locale served and refuses the default': 'fr-FR,fr;q=0.9,it;q=0.8,en;q=0',
     'a header of 100 ranges, of several subtags, that refuses every locale a key lists': [
       ...letters.map((letter) => `s${letter};q=0`),
       ...Array.from({ length: 79 }, (_, i) => `y${letters[i % 20]}${letters[Math.floor(i / 20)]}-abcd-ef-ghijk-lmnop-qrstu-vwxyz;q=0.5`),
@@ -52,11 +54,19 @@ it('the negotiation', async () => {
   for (const [name, header] of Object.entries(headers)) {
     const asked = request(header);
 
-    // A base that reads no refusal answers `sd` to the second header.
-    expect(['en', 'sd']).toContain((await load(asked)).i18n.locale);
+    // A base that reads no refusal answers `sd` and `en` where the branch passes over them.
+    expect(['en', 'sd', 'sa']).toContain((await load(asked)).i18n.locale);
 
     record(`the server load, a data request under a defaultLocale map of 20 keys, ${name}`, 'time', 'µs', await timeAsync(async () => { for (let i = 0; i < 1_000; i++) await load(asked); }));
   }
+
+  // A visitor whose `preferredLocale` answers a served locale is answered before the header.
+  const chosen = defineI18n({ parser, log, loaders: loaders(data, ['en', ...letters.map((letter) => `s${letter}`)]), defaultLocale }, { preferredLocale: () => 'sb' });
+  const asked = request(headers['a header of 100 ranges, of several subtags, that refuses every locale a key lists']);
+
+  expect((await chosen.load(asked)).i18n.locale).toBe('sb');
+
+  record('the server load, a data request under a defaultLocale map of 20 keys, a locale preferredLocale answers beside a header of 100 ranges', 'time', 'µs', await timeAsync(async () => { for (let i = 0; i < 1_000; i++) await chosen.load(asked); }));
 }, 600_000);
 
 it('the universal load', async () => {

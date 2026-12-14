@@ -383,7 +383,7 @@ const requestedRanges = (requested: unknown): LanguageRange[] => parseRanges(
 
 // A visitor's request, read once: its ranges of a positive weight, in the
 // order of its preference, and the ranges it refuses (`q=0`).
-type LocaleRequest = { preferred: LanguageRange[]; refusals: LanguageRange[] };
+export type LocaleRequest = { preferred: LanguageRange[]; refusals: LanguageRange[] };
 
 export const readRequest = (requested: string | readonly string[] | null | undefined): LocaleRequest => {
   const parsed = requestedRanges(requested);
@@ -391,8 +391,9 @@ export const readRequest = (requested: string | readonly string[] | null | undef
   return { preferred: parsed.filter(({ q }) => q > 0).sort(byPreference), refusals: parsed.filter(({ q }) => !q) };
 };
 
-// What a request selects among `available`, as `matchLocale` documents it.
-export const matchRequest = <const L extends string>({ preferred, refusals }: LocaleRequest, available: readonly L[]): L | undefined => {
+// What a request selects among `available`, as `matchLocale` documents it;
+// its `*` selects only a locale `admits` lets through.
+export const matchRequest = <const L extends string>({ preferred, refusals }: LocaleRequest, available: readonly L[], admits?: (locale: L) => boolean): L | undefined => {
   // Narrowing `available` in place would widen it to `any[]` and take the
   // locale union down with it, so the guard hands the value back as it is
   // declared.
@@ -413,7 +414,7 @@ export const matchRequest = <const L extends string>({ preferred, refusals }: Lo
   ));
 
   const select = (range: string): L | undefined => {
-    if (range === WILDCARD) return candidates.find(({ folded }) => accepted(folded, 0))?.locale;
+    if (range === WILDCARD) return candidates.find(({ locale, folded }) => accepted(folded, 0) && (!admits || admits(locale)))?.locale;
 
     const found = prefixes(range).reduce<L | undefined>((match, prefix) => match ?? candidates.find(
       ({ folded }) => folded === prefix && accepted(folded, specificityOf(prefix)),
@@ -429,6 +430,14 @@ export const matchRequest = <const L extends string>({ preferred, refusals }: Lo
   };
 
   return preferred.reduce<L | undefined>((match, { range }) => match ?? select(range), undefined);
+};
+
+// Whether `locale` lies within a range of `refusals`, whatever a finer range
+// of positive weight says of it.
+export const refusedBy = (refusals: readonly LanguageRange[], locale: string): boolean => {
+  const folded = locale.toLowerCase();
+
+  return refusals.some(({ range }) => covers(range, folded));
 };
 
 // Whether a request refuses `locale` and asks for it by no range that beats

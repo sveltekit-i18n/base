@@ -524,7 +524,10 @@ repositories:
   or a list of them, the host's own first, and a locale belongs to one
   origin. A host the map lists negotiates the same candidates among its own
   locales alone, and falls back to its first in place of `defaultLocale`, `initLocale`,
-  `fallbackLocale` and the first locale served; that fallback is no
+  `fallbackLocale` and the first locale served; each of those defaults passes
+  over a locale the request refused (`q=0`, in the header or in what
+  `preferredLocale` answers) while the request did not refuse every locale
+  the pass negotiates against. That fallback is no
   visitor's choice, so it never sets `preferred`, or a prerendered page would
   carry the build's host into a navigation. A host it does not list (a dev
   server, a preview, the prerendering origin) negotiates as without

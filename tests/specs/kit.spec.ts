@@ -444,6 +444,58 @@ describe('/kit', () => {
       expect((await shouting.load(serverEvent('/', { lang: 'sk, cs;q=0', isDataRequest: true }))).i18n.locale).toBe('EN');
     });
 
+    it('passes over a default the visitor refused while another locale stands', async () => {
+      const loaders = ['en', 'cs', 'de'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const answer = async (config: Record<string, any>, lang: string | undefined, cookie?: string) => {
+        const { locale, preferred } = (await setup({ loaders, ...config }, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie }))).i18n;
+
+        return [locale, preferred];
+      };
+
+      // `defaultLocale`, a locale or the `'*'` entry of a map: the next one it lists, then the first one served.
+      expect(await answer({ defaultLocale: 'cs' }, 'cs;q=0, fr')).toEqual(['en', undefined]);
+      expect(await answer({ defaultLocale: { '*': ['cs', 'de'] } }, 'fr, cs;q=0')).toEqual(['de', undefined]);
+      expect(await answer({ defaultLocale: { '*': ['cs', 'de'] } }, 'fr, cs;q=0, de;q=0')).toEqual(['en', undefined]);
+      expect(await answer({ defaultLocale: { sk: 'cs', '*': 'cs' } }, 'sk, cs;q=0')).toEqual(['en', undefined]);
+      // `initLocale`, `fallbackLocale` and the first locale served.
+      expect(await answer({ initLocale: 'cs', fallbackLocale: 'de' }, 'cs;q=0')).toEqual(['de', undefined]);
+      expect(await answer({ initLocale: 'cs', fallbackLocale: 'de' }, 'cs;q=0, de;q=0')).toEqual(['en', undefined]);
+      expect(await answer({ fallbackLocale: { '*': ['cs', 'de'] } }, 'CS;q=0')).toEqual(['de', undefined]);
+      expect(await answer({}, 'en;q=0, fr')).toEqual(['cs', undefined]);
+      expect(await answer({}, 'en-US;q=0')).toEqual(['en', undefined]);
+      // A refusal in what `preferredLocale` answers counts as the header's does.
+      expect(await answer({ defaultLocale: 'cs' }, 'fr', 'cs;q=0')).toEqual(['en', undefined]);
+      expect(await answer({ defaultLocale: 'cs' }, 'cs;q=0', 'en;q=0')).toEqual(['de', undefined]);
+      // A refusal in one source keeps the other source's `*` and keys from the locale, not a range the other names.
+      expect(await answer({}, '*', 'en;q=0')).toEqual(['cs', undefined]);
+      expect(await answer({}, 'en;q=0', '*')).toEqual(['cs', true]);
+      expect(await answer({ defaultLocale: { sk: 'cs' } }, '*', 'en;q=0')).toEqual(['cs', undefined]);
+      expect(await answer({ defaultLocale: { sk: 'cs' } }, 'en;q=0', '*')).toEqual(['cs', true]);
+      expect(await answer({ defaultLocale: { sk: 'cs', '*': 'en' } }, 'sk', 'cs;q=0')).toEqual(['en', undefined]);
+      expect(await answer({ defaultLocale: { sk: 'cs', '*': 'en' } }, 'cs;q=0', 'sk')).toEqual(['en', undefined]);
+      expect(await answer({}, 'cs, de;q=0.5', 'cs;q=0')).toEqual(['cs', undefined]);
+      expect(await answer({}, 'en, cs;q=0', 'cs')).toEqual(['cs', true]);
+      expect(await answer({ defaultLocale: 'de' }, 'cs;q=0', 'cs')).toEqual(['cs', true]);
+      expect(await answer({}, 'en;q=0, cs;q=0, de;q=0', 'cs')).toEqual(['cs', true]);
+      expect(await answer({}, 'cs', 'en;q=0, cs;q=0, de;q=0')).toEqual(['cs', undefined]);
+      // A finer range of positive weight in the refusing source lifts the refusal for the other one too.
+      const finer = [...loaders, { locale: 'cs-CZ', namespace: 'common', loader: async () => ({}) }];
+
+      expect(await answer({ loaders: finer, defaultLocale: { sk: ['cs-CZ', 'en'] } }, 'cs;q=0, cs-CZ;q=0.5', 'sk')).toEqual(['cs-CZ', true]);
+      expect(await answer({ loaders: finer }, 'en;q=0, cs;q=0, de;q=0, cs-CZ', '*')).toEqual(['cs-CZ', true]);
+      // A range the other source names reaches a locale by prefix too.
+      expect(await answer({ loaders: finer, defaultLocale: 'cs' }, 'en;q=0, fr', 'en-GB')).toEqual(['en', true]);
+      // A visitor who refused every locale served gets the default, as one who refused none does.
+      expect(await answer({ defaultLocale: 'cs' }, 'en;q=0, cs;q=0, de;q=0')).toEqual(['cs', undefined]);
+      expect(await answer({ defaultLocale: 'cs' }, 'fr, *;q=0')).toEqual(['cs', undefined]);
+      expect(await answer({}, '*;q=0')).toEqual(['en', undefined]);
+      expect(await answer({ defaultLocale: 'cs' }, 'fr')).toEqual(['cs', undefined]);
+      expect(await answer({ defaultLocale: 'cs' }, undefined)).toEqual(['cs', undefined]);
+
+      // What `sanitizeLocales` makes of the locales is what a refusal is read against.
+      expect(await answer({ defaultLocale: 'cs', sanitizeLocales: (candidate: string) => candidate.toUpperCase() }, 'cs;q=0')).toEqual(['EN', undefined]);
+    });
+
     it('reads the locales a defaultLocale lists as spelled, and its keys by range, prototype names included', async () => {
       const loaders = (...locales: string[]) => locales.map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
       const locale = async (config: Record<string, any>, lang: string, cookie?: string) => (await setup(config, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;
@@ -4577,6 +4629,13 @@ describe('/kit', () => {
         expect(await answer('https://example.com/', { lang: 'de', cookie: 'cs' })).toEqual({ locale: 'de', preferred: undefined });
         expect(await answer('https://example.cz/', { lang: 'de', cookie: 'de' })).toEqual({ locale: 'cs', preferred: undefined });
         expect(await answer('https://example.com/', { lang: 'de-AT' })).toEqual({ locale: 'de', preferred: undefined });
+        // The host's first locale is passed over for a visitor who refused it, while another of its locales stands.
+        expect(await answer('https://example.com/', { lang: 'cs, en;q=0' })).toEqual({ locale: 'de', preferred: undefined });
+        expect(await answer('https://example.com/', { lang: 'cs', cookie: 'en;q=0' })).toEqual({ locale: 'de', preferred: undefined });
+        expect(await answer('https://example.com/', { lang: 'en;q=0, de;q=0' })).toEqual({ locale: 'en', preferred: undefined });
+        expect(await answer('https://example.com/', { lang: '*', cookie: 'en;q=0' })).toEqual({ locale: 'de', preferred: undefined });
+        expect(await answer('https://example.com/', { lang: 'en;q=0', cookie: 'en' })).toEqual({ locale: 'en', preferred: true });
+        expect(await answer('https://example.cz/', { lang: 'cs;q=0, en' })).toEqual({ locale: 'cs', preferred: undefined });
         // A host the map does not list negotiates among every locale, as without `domains`.
         expect(await answer('http://localhost:5173/', { lang: 'cs' })).toEqual({ locale: 'cs', preferred: undefined });
         expect(await answer('http://sveltekit-prerender/', { lang: '' })).toEqual({ locale: 'cs', preferred: undefined });
