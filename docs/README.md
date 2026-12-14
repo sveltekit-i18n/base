@@ -4505,6 +4505,13 @@ that reads the routes of a loader off its types (`Loader.LoaderModule`, or
 on every route that is neither a string nor a `RegExp` no longer compiles: it
 has to handle a function first.
 
+**The `I18n` type is an interface.** It has the members the alias named, so
+every instance is still assignable both ways, and a declaration
+emit now names it: a library that exports an instance without an annotation
+builds its declarations on TypeScript 6 and 7, which refused to write the
+class out (TS4094), and on 5.9 gets `I18n<…>` in place of a spelled-out
+object type.
+
 **The `debug` lines of a missing key read differently.** With a
 `fallbackLocale` that is a locale they no longer name it: `Trying its
 fallback.` and `in the fallback of 'cs'.`, where 3.4 logged `Trying fallback

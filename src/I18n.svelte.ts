@@ -2241,7 +2241,7 @@ interface I18nConstructor {
   new <const C extends Config.T<any, any> = Config.T<any, any>>(
     config?: C
   ): Extension.Piped<
-    I18nCore<Parser.FromConfig<C>, Parser.OutputFromConfig<C>, Schema.FromConfig<C>, Config.LocalesFromConfig<C>>,
+    I18n<Parser.FromConfig<C>, Parser.OutputFromConfig<C>, Schema.FromConfig<C>, Config.LocalesFromConfig<C>>,
     Extension.FromConfig<C>
   >;
 }
@@ -2251,7 +2251,11 @@ interface I18nConstructor {
 // meanings: the value is the facade, the type is the un-piped instance.
 const I18n = I18nCore as unknown as I18nConstructor;
 
-type I18n<ParserParams extends Parser.Params = any, ParserOutput = string, TranslationSchema = never, LocaleUnion extends string = string> = I18nCore<ParserParams, ParserOutput, TranslationSchema, LocaleUnion>;
+// An interface, not an alias of the class: a declaration emit names it where
+// it would otherwise spell the class out, whose `#private` TypeScript 6 and
+// later refuse to write into a consumer's declarations (TS4094).
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- the name is the point
+interface I18n<ParserParams extends Parser.Params = any, ParserOutput = string, TranslationSchema = never, LocaleUnion extends string = string> extends I18nCore<ParserParams, ParserOutput, TranslationSchema, LocaleUnion> {}
 
 export { I18n };
 export default I18n;
