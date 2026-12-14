@@ -466,6 +466,124 @@ describe('i18n instance', () => {
 
     expect(instance.locale).toBe(fallbackLocale);
   });
+  it('`defaultLocale` is used instead of an unknown locale, and loads nothing by itself', async () => {
+    const defaultLocale = resolved.find(({ locale }) => locale.toLowerCase() !== initLocale.toLowerCase())?.locale;
+
+    const instance = new i18n({ loaders, parser, defaultLocale });
+
+    expect(instance.locale).toBeUndefined();
+    expect(instance.loading).toBe(false);
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe(defaultLocale);
+  });
+  it('a config that states `defaultLocale` selects by it alone', async () => {
+    const calls: string[] = [];
+    const loader = (locale: string) => ({ namespace: 'common', locale, loader: async () => { calls.push(locale); return {}; } });
+
+    const instance = new i18n({ loaders: [loader('en'), loader('cs')], parser, log, defaultLocale: 'cs', fallbackLocale: 'en' });
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe('cs');
+    expect(instance.fallbackLocales()).toEqual(['en']);
+    expect(calls.sort()).toEqual(['cs', 'en']);
+  });
+  it('a config loaded without `defaultLocale` selects by `fallbackLocale` again', async () => {
+    const loaders = [{ namespace: 'common', locale: ['en', 'cs'], loader: async () => ({}) }];
+    const instance = new i18n({ loaders, parser, log, defaultLocale: 'cs', fallbackLocale: 'en' });
+
+    await instance.loadConfig({ loaders, parser, log, fallbackLocale: 'en' });
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe('en');
+  });
+  it('a `defaultLocale` nothing serves leaves an unknown locale ignored, whatever `fallbackLocale` says', async () => {
+    const instance = new i18n({ loaders: [{ namespace: 'common', locale: 'en', loader: async () => ({}) }], parser, log, defaultLocale: 'fr', fallbackLocale: 'en' });
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBeUndefined();
+  });
+  it('a `defaultLocale` that sanitizes to nothing leaves the selection to `fallbackLocale`', async () => {
+    const instance = new i18n({ loaders: [{ namespace: 'common', locale: 'en', loader: async () => ({}) }], parser, log, defaultLocale: undefined, fallbackLocale: 'en' });
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe('en');
+  });
+  it('a `defaultLocale` map selects by the requested locale, then by `*`', async () => {
+    const loaders = ['en', 'cs', 'pt-BR'].map((locale) => ({ namespace: 'common', locale, loader: async () => ({}) }));
+    const instance = new i18n({ loaders, parser, log, defaultLocale: { SK: 'cs', pt: ['pt-PT', 'pt-br'], '*': 'en' } });
+
+    await instance.loadTranslations('sk', '');
+    expect(instance.locale).toBe('cs');
+
+    await instance.loadTranslations('pt', '');
+    expect(instance.locale).toBe('pt-BR');
+
+    await instance.loadTranslations('de', '');
+    expect(instance.locale).toBe('en');
+
+    await instance.loadTranslations('constructor', '');
+    expect(instance.locale).toBe('en');
+  });
+
+  it('a `defaultLocale` map matches a key by range once none spells the requested locale', async () => {
+    const loaders = ['en', 'cs', 'de'].map((locale) => ({ namespace: 'common', locale, loader: async () => ({}) }));
+    const instance = new i18n({ loaders, parser, log, defaultLocale: { sk: 'cs', 'sk-UA': 'de', '*': 'en' } });
+
+    await instance.loadTranslations('sk-SK', '');
+    expect(instance.locale).toBe('cs');
+
+    await instance.loadTranslations('sk-UA', '');
+    expect(instance.locale).toBe('de');
+
+    await instance.loadTranslations('pl-PL', '');
+    expect(instance.locale).toBe('en');
+  });
+  it('a `defaultLocale` map reads no key by range for a locale past the length of a language range', async () => {
+    const loaders = ['en', 'cs'].map((locale) => ({ namespace: 'common', locale, loader: async () => ({}) }));
+    const instance = new i18n({ loaders, parser, log, defaultLocale: { sk: 'cs', '*': 'en' } });
+
+    await instance.loadTranslations(`sk-${'ab-'.repeat(19)}ab`, '');
+    expect(instance.locale).toBe('cs');
+
+    await instance.loadTranslations(`sk-${'ab-'.repeat(20000)}ab`, '');
+    expect(instance.locale).toBe('en');
+  });
+
+  it('a `defaultLocale` map without `*` leaves a locale it does not name ignored', async () => {
+    const loaders = ['en', 'cs'].map((locale) => ({ namespace: 'common', locale, loader: async () => ({}) }));
+    const instance = new i18n({ loaders, parser, log, defaultLocale: { sk: 'cs', de: 'fr' }, fallbackLocale: 'en' });
+
+    await instance.loadTranslations('de', '');
+    expect(instance.locale).toBeUndefined();
+
+    await instance.loadTranslations('fr', '');
+    expect(instance.locale).toBeUndefined();
+
+    await instance.loadTranslations('sk', '');
+    expect(instance.locale).toBe('cs');
+  });
+
+  it('a `defaultLocale` map that names no locale leaves the selection to `fallbackLocale`', async () => {
+    const instance = new i18n({ loaders: [{ namespace: 'common', locale: 'en', loader: async () => ({}) }], parser, log, defaultLocale: { sk: [] }, fallbackLocale: 'en' });
+
+    await instance.loadTranslations('de', '');
+    expect(instance.locale).toBe('en');
+  });
+
+  it('`initLocale` keeps its load beside `defaultLocale`', async () => {
+    const instance = new i18n({ loaders: [{ namespace: 'common', locale: ['en', 'cs'], loader: async () => ({}) }], parser, log, initLocale: 'cs', defaultLocale: 'en' });
+
+    await vi.waitFor(() => expect(instance.locale).toBe('cs'));
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe('en');
+  });
   it('includes `translations` only for loaders without routes', async () => {
     const instance = new i18n();
 
@@ -2475,6 +2593,7 @@ describe('i18n sanitizeLocales config', () => {
     ['a locale in loaders and translations both', { loaders: [{ namespace: 'common', locale: 'en', loader: async () => ({}) }], translations: { EN: {}, cs: {} } }],
     ['translations only', { translations: { en: { greeting: 'Hello' } } }],
     ['no locale at all', { initLocale: 'en', fallbackLocale: 'cs' }],
+    ['a `defaultLocale` alone', { defaultLocale: 'en' }],
   ] as [string, Config.T][])('derives the locales of a config as the instance does, with %s', (_, config) => {
     expect(configLocales(config, resolveLoaders(config.loaders, config.sanitizeLocales))).toEqual(new i18n({ ...config, parser, log }).locales);
   });
@@ -10476,6 +10595,20 @@ describe('type inference', () => {
     expectTypeOf<Config.LocalesFromConfig<typeof config>>().toEqualTypeOf<string>();
 
     expect(new i18n(config)).toBeInstanceOf(i18n);
+  });
+
+  it('reads no locale off `defaultLocale`, a string or a map', () => {
+    const config = { parser, log, defaultLocale: 'en', translations: { de: {} } } as const;
+    const mapped = { parser, log, defaultLocale: { sk: 'cs', pt: ['pt-PT', 'pt-BR'], '*': 'en' }, translations: { de: {} } } as const;
+    const alone = { parser, log, defaultLocale: 'en' } as const;
+
+    expectTypeOf<Config.LocalesFromConfig<typeof config>>().toEqualTypeOf<'de'>();
+    expectTypeOf<Config.LocalesFromConfig<typeof mapped>>().toEqualTypeOf<'de'>();
+    expectTypeOf<Config.LocalesFromConfig<typeof alone>>().toEqualTypeOf<string>();
+
+    expect(new i18n(config)).toBeInstanceOf(i18n);
+    expect(new i18n(mapped)).toBeInstanceOf(i18n);
+    expect(new i18n(alone)).toBeInstanceOf(i18n);
   });
 
   it('narrows locale inputs and reads while keeping the instance assignable', () => {

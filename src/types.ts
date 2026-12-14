@@ -82,6 +82,8 @@ export namespace Config {
 
   export type InitLocale = Locale | undefined;
 
+  export type DefaultLocale = Locale | { readonly [requested: Locale]: Locale | readonly Locale[] } | undefined;
+
   export type FallbackLocale = Locale | undefined;
 
   export type FallbackValue = any;
@@ -103,11 +105,21 @@ export namespace Config {
      */
     translations?: Translations.T;
     /**
-     * The initial locale. With `defineI18n()` from `/kit`, the locale a visitor gets when neither `preferredLocale` nor what the visitor's browser asks for (`Accept-Language`, or `navigator.languages` without a server `load`) names a locale the config serves; it loads only when negotiation picks it, and without it, or when it matches no locale served, `fallbackLocale` and then the first locale served take that role. With `new I18n(config)`, the constructor loads it right away – leave it out of a config whose instance you `hydrate()` by hand, since its load starts before the hand-off can be applied.
+     * The locale used when the requested one is served by nothing, the same with `defineI18n()` from `/kit` and with `new I18n(config)`. It never starts a load. With `/kit`, the visitor gets it when neither a translated pathname, `preferredLocale` nor what the visitor's browser asks for names a locale the config serves. Without `/kit`, `setLocale()`, `loadTranslations()` and `preload()` resolve a locale nothing serves to it. A config that states it selects by it alone: `fallbackLocale` then only supplies missing translations, and `/kit` tries neither `initLocale` nor `fallbackLocale`. When it matches no locale served itself, the request changes nothing, and `/kit` takes the first locale served.
+     *
+     * A map selects per requested locale: a key names a locale to select for, matched by range once none spells it (`sk-SK` reaches `sk`) and passed over when it lists no locale served, `'*'` every locale no key names, and a value the locale to use, or a list of which the first one served is taken. A locale it lists is served only as spelled, with `/kit` too. With `/kit`, a key takes its place beside the locales served in the visitor's own order of preference, for what `preferredLocale` answers as for the header: one the visitor prefers over a locale served selects before it, and so does one that spells a range which a locale served matches only by range (`pt` beside a served `pt-PT`). A string is short for `{ '*': string }`. A `defaultLocale` that names no locale is not stated.
+     *
+     * @example { sk: 'cs', '*': 'en' }
+     */
+    defaultLocale?: DefaultLocale;
+    /**
+     * The initial locale. With `new I18n(config)`, the constructor loads it right away – leave it out of a config whose instance you `hydrate()` by hand, since its load starts before the hand-off can be applied. With `defineI18n()` from `/kit` it loads nothing: in a config without `defaultLocale`, it is the locale a visitor gets when neither `preferredLocale` nor what the visitor's browser asks for (`Accept-Language`, or `navigator.languages` without a server `load`) names a locale the config serves, and without it, or when it matches no locale served, `fallbackLocale` and then the first locale served take that role.
+     *
+     * @deprecated State `defaultLocale` instead: it selects the same locale with `/kit` and without it, in place of `fallbackLocale`, and loads nothing. Without `/kit`, start the first load yourself: `i18n.loadTranslations(locale)`, which is the load the constructor started, or the `loadTranslations(locale, route)` your `load` calls.
      */
     initLocale?: InitLocale;
     /**
-     * If you set this property, translations are automatically loaded not for current `locale` only, but for this locale as well. In case there is no translation for current `locale`, fallback locale translation is used instead of translation key placeholder. This is also used as a fallback when unknown locale is set.
+     * If you set this property, translations are automatically loaded not for current `locale` only, but for this locale as well. In case there is no translation for current `locale`, fallback locale translation is used instead of translation key placeholder. In a config without `defaultLocale`, this is also used as a fallback when unknown locale is set.
      */
     fallbackLocale?: FallbackLocale;
     /**

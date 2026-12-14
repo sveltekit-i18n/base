@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, expectTypeOf, it, onTestFinished, vi } fr
 
 import { BROWSER } from '#kit-env';
 
+import { I18n } from '../../src/index.js';
 import { defineI18n } from '../../src/kit/define.svelte.js';
 import { localeDomains } from '../../src/kit/domains.js';
 import * as server from '../../src/kit/backend.js';
@@ -252,6 +253,19 @@ describe('/kit', () => {
       expect(wire(page).i18n.preferred).toBe(true);
     });
 
+    it('marks a page render whose locale a defaultLocale map gave for what preferredLocale answered', async () => {
+      const loaders = ['en', 'cs'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const { load } = setup({ loaders, defaultLocale: { sk: 'cs', '*': 'en' } }, { preferredLocale: (event) => event.params.lang });
+      const page = await load(serverEvent('/sk/about', { lang: 'en', params: { lang: 'sk' } }));
+
+      expect(page.i18n).toMatchObject({ locale: 'cs', preferred: true });
+
+      const other = await load(serverEvent('/fr/about', { lang: 'sk', params: { lang: 'fr' } }));
+
+      expect(other.i18n.locale).toBe('cs');
+      expect(other.i18n.preferred).toBeUndefined();
+    });
+
     it('marks no payload whose locale preferredLocale did not give, nor a data request', async () => {
       const unmarked = async (options: Kit.Options, extra: Record<string, any> = {}, event = serverEvent('/', { lang: 'fr' })) => {
         const page = await setup(extra, options).load(event);
@@ -339,6 +353,90 @@ describe('/kit', () => {
 
       expect((await both.load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('cs');
       expect((await init.load(serverEvent('/', { lang: 'cs', isDataRequest: true }))).i18n.locale).toBe('cs');
+    });
+
+    it('falls back to defaultLocale alone where the config states it, and loads nothing for it otherwise', async () => {
+      const stated = setup({ defaultLocale: 'en', initLocale: 'cs', fallbackLocale: 'cs' });
+
+      expect((await stated.load(serverEvent('/', { lang: 'fr' }))).i18n.locale).toBe('en');
+      expect((await stated.load(serverEvent('/', { lang: 'cs', isDataRequest: true }))).i18n.locale).toBe('cs');
+
+      const alone = setup({ defaultLocale: 'en' });
+
+      expect((await alone.load(serverEvent('/', { lang: 'cs' }))).i18n.locale).toBe('cs');
+      expect(alone.calls).toEqual(['cs:common:/']);
+
+      const unserved = setup({ defaultLocale: 'fr', fallbackLocale: 'en', loaders: ['cs', 'en'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) })) });
+
+      expect((await unserved.load(serverEvent('/', { lang: 'de', isDataRequest: true }))).i18n.locale).toBe('cs');
+    });
+
+    it('selects by a defaultLocale map for what the visitor asks for, then by `*`', async () => {
+      const loaders = ['en', 'cs', 'de'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const config = { loaders, defaultLocale: { sk: ['sk', 'cs'], uk: 'pl', '*': 'de' }, fallbackLocale: 'en' };
+      const locale = async (lang: string, cookie?: string) => (await setup(config, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;
+
+      expect(await locale('sk-SK,sk;q=0.9')).toBe('cs');
+      expect(await locale('fr,sk;q=0.5')).toBe('cs');
+      // The visitor's own order of preference decides between a locale served
+      // and one the map selects.
+      expect(await locale('sk,en;q=0.5')).toBe('cs');
+      expect(await locale('en,sk;q=0.5')).toBe('en');
+      expect(await locale('sk;q=0.5,en')).toBe('en');
+      // What `preferredLocale` answers comes before the header, through the map too.
+      expect(await locale('en', 'sk')).toBe('cs');
+      expect(await locale('fr', 'sk')).toBe('cs');
+      // `uk` lists nothing served.
+      expect(await locale('uk')).toBe('de');
+      expect(await locale('fr')).toBe('de');
+
+      const partial = setup({ loaders, defaultLocale: { sk: 'cs' }, initLocale: 'de', fallbackLocale: 'de' });
+
+      expect((await partial.load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('en');
+    });
+
+    it('reads a defaultLocale map for what preferredLocale answers as for the header', async () => {
+      const loaders = ['en', 'cs', 'pt-PT'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const config = { loaders, defaultLocale: { pt: 'cs', sk: 'cs', '*': 'en' } };
+      const locale = async (lang: string, cookie?: string) => (await setup(config, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;
+
+      // A key that spells the range comes before a locale served it only matches by range.
+      expect([await locale('pt'), await locale('en', 'pt')]).toEqual(['cs', 'cs']);
+      expect([await locale('pt-PT'), await locale('en', 'pt-PT')]).toEqual(['pt-PT', 'pt-PT']);
+      // The order of preference of what `preferredLocale` answers decides, as the header's does.
+      expect([await locale('en,sk;q=0.5'), await locale('pt-PT', 'en, sk;q=0.5')]).toEqual(['en', 'en']);
+      expect([await locale('sk,en;q=0.5'), await locale('pt-PT', 'sk, en;q=0.5')]).toEqual(['cs', 'cs']);
+    });
+
+    it('reads the locales a defaultLocale lists as spelled, and its keys by range, prototype names included', async () => {
+      const loaders = (...locales: string[]) => locales.map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const locale = async (config: Record<string, any>, lang: string, cookie?: string) => (await setup(config, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;
+
+      // `en` is not served as spelled, as `new I18n(config)` reads it.
+      expect(await locale({ loaders: loaders('cs', 'en-US'), defaultLocale: 'en' }, 'de')).toBe('cs');
+      expect(await locale({ loaders: loaders('cs', 'en-US'), defaultLocale: { sk: 'en', '*': ['en', 'en-US'] } }, 'sk')).toBe('en-US');
+      // A key finer than the range the visitor sent.
+      expect(await locale({ loaders: loaders('en', 'cs'), defaultLocale: { 'sk-SK': 'cs' } }, 'sk')).toBe('cs');
+
+      // A key that lists nothing served is passed over, as the core does.
+      const coarser = { loaders: loaders('en', 'cs'), defaultLocale: { 'sk-SK': 'pl', sk: 'cs', '*': 'en' } };
+      const core = new I18n({ parser: valueParser, ...coarser });
+
+      await core.loadTranslations('sk-SK', '/');
+      expect([await locale(coarser, 'sk-SK'), core.locale]).toEqual(['cs', 'cs']);
+
+      const sanitizeLocales = (value: string) => value.replace('_', '-');
+
+      expect(await locale({ sanitizeLocales, loaders: loaders('en_US', 'cs_CZ'), defaultLocale: { sk_SK: ['pl_PL', 'cs_CZ'] } }, 'sk-SK')).toBe('cs-CZ');
+
+      // Kept as spelled, a prototype name is a key like any other, and no
+      // inherited member where the map lacks it.
+      const kept = { sanitizeLocales: (value: string) => value, loaders: loaders('en', 'cs') };
+      const named = { ...kept, defaultLocale: JSON.parse('{ "__proto__": "cs", "valueOf": "cs", "*": "en" }') as Record<string, string> };
+
+      expect(await locale(named, 'fr', 'toString')).toBe('en');
+      expect(await locale(named, 'fr', 'valueOf')).toBe('cs');
+      expect(await locale({ ...kept, defaultLocale: { sk: 'cs' } }, 'fr', 'valueOf')).toBe('en');
     });
 
     it('sanitizes initLocale and fallbackLocale as the config\'s locales are', async () => {
@@ -4076,6 +4174,15 @@ describe('/kit', () => {
       expect(localizeHref('/about', 'cs', new URL('https://example.com/'))).toBe('/about');
       expect(based.localizeHref('/', 'cs')).toBe('/repo/');
       expect(warnings).toEqual([]);
+    });
+
+    it.skipIf(BROWSER)('reads no defaultLocale map on a host it lists', async () => {
+      const { load } = hosted({}, { defaultLocale: { sk: 'de', '*': 'de' } });
+      const locale = async (href: string, lang: string) => (await load(at(href, { lang, isDataRequest: true }))).i18n.locale;
+
+      expect(await locale('https://example.com/', 'sk')).toBe('en');
+      expect(await locale('https://example.cz/', 'sk')).toBe('cs');
+      expect(await locale('https://preview.test/', 'sk')).toBe('de');
     });
 
     it('reads no hostname in delocalize without a map', () => {

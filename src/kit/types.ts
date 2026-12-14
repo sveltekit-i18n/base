@@ -53,8 +53,9 @@ export namespace Kit {
     /**
      * The visitor's choice, read from the event: a cookie, a route param, a
      * profile in `locals`. It is tried before `Accept-Language` (without a
-     * server load, before `navigator.languages`), and a value no configured
-     * locale matches is skipped; a custom `sanitizeLocales` is applied to it
+     * server load, before `navigator.languages`), and a value that neither a
+     * configured locale nor a key of a `defaultLocale` map matches is
+     * skipped; a custom `sanitizeLocales` is applied to it
      * first. Under SvelteKit 3 a param its matcher parsed reaches the event
      * parsed, whatever the default `Event` type says: annotate the event as
      * `Kit.Event<Partial<Record<string, Kit.ParamValue>>>` to see it, and

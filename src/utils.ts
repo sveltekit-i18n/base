@@ -96,6 +96,9 @@ const rememberSanitizedLocale = (locale: string, sanitized: SanitizedLocale) => 
 
 type Sanitizer = (...locales: any[]) => Config.Locale[];
 
+/** The key of a `defaultLocale` map that stands for every locale it does not name. */
+export const DEFAULT_OF_ALL = '*';
+
 const mapLocales = (transform: (locale: any) => Config.Locale): Sanitizer => (...locales) => {
   if (!locales.length) return [];
 
@@ -159,6 +162,56 @@ export const sanitizerFactory = (sanitize: Config.SanitizeLocales = true): Sanit
   if (!sanitize) return mapLocales((locale) => `${locale}`);
 
   return sanitizeLocales;
+};
+
+// `config.defaultLocale` spelled as every other locale is: a map keeps its
+// `'*'` key, and loses a key no locale is left under.
+export const sanitizeDefaultLocale = (input: Config.DefaultLocale, sanitize: Sanitizer): Config.DefaultLocale => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return sanitize(input)[0];
+
+  const entries = Object.entries(input).flatMap(([key, locales]): Array<[string, Config.Locale[]]> => {
+    const [sanitizedKey] = key === DEFAULT_OF_ALL ? [key] : sanitize(key);
+    const sanitized = sanitize(...[locales].flat());
+
+    return sanitizedKey && sanitized.length ? [[sanitizedKey, sanitized]] : [];
+  });
+
+  return entries.length ? Object.fromEntries(entries) : undefined;
+};
+
+/**
+ * The locale `defaultLocale` gives a request nothing serves: the first locale
+ * served among those it lists for the requested locale, as each of `requested`
+ * spells it, then for the key that matches it as a range (`sk-SK` reaches
+ * `sk`) among the keys that list a locale served, then among those it lists
+ * for every locale.
+ */
+export const defaultLocaleOf = (
+  defaultLocale: Config.DefaultLocale,
+  requested: readonly Config.Locale[],
+  served: readonly Config.Locale[],
+): Config.Locale | undefined => {
+  const selection = typeof defaultLocale === 'string' ? { [DEFAULT_OF_ALL]: defaultLocale } : defaultLocale;
+
+  // A key none of whose locales is served stands for nothing, so another
+  // one is read in its place.
+  const named = Object.entries(selection ?? {})
+    .filter(([key, listed]) => key !== DEFAULT_OF_ALL && [listed].flat().some((locale) => served.includes(locale)))
+    .map(([key]) => ({ key, folded: key.toLowerCase() }));
+
+  // As `matchLocale` reads one range, its cap included, without the header
+  // parser it would bring into every bundle of the core.
+  const ranged = requested.filter((locale) => locale.length <= MAX_RANGE_LENGTH).flatMap((locale) => {
+    const range = locale.toLowerCase();
+
+    return prefixes(range).reduce<string | undefined>((match, prefix) => match ?? named.find(({ folded }) => folded === prefix)?.key, undefined)
+      ?? named.find(({ folded }) => folded.startsWith(`${range}-`))?.key
+      ?? [];
+  });
+
+  return [...requested, ...ranged, DEFAULT_OF_ALL]
+    .flatMap((key) => read<Config.Locale | readonly Config.Locale[]>(selection, key) ?? [])
+    .find((locale) => served.includes(locale));
 };
 
 // Every other locale-keyed surface (`locale`, `fallbackLocale`, loader data,
