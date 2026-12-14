@@ -44,7 +44,10 @@ export const describeRegistry = (target: Target) => describe(`the type registry,
       // under its path from the repository root.
       const emitted = await readFile(target === 'dist' ? join(out, 'index.d.ts') : join(out, 'tests/types/registry/library/index.d.ts'), 'utf8');
 
-      expect(emitted).toContain('t: import("@sveltekit-i18n/base").Translations.TranslationFunction<unknown[], string, never>;');
+      // Named, not spelled out: the class carries `#private`, which
+      // TypeScript 6 and later refuse to write into an anonymous type
+      // (TS4094), and `never` is the schema no registration filled.
+      expect(emitted).toContain('export declare const i18n: I18n<unknown[], string, never, string>;');
     } finally {
       await rm(out, { recursive: true, force: true });
     }
