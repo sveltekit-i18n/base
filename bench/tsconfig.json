@@ -4,7 +4,10 @@
     // Node runs the benchmark's runner as it is, by stripping its types, so it
     // imports what it shares with the suite by the `.ts` name. Only this
     // program allows that name: src/ ships its modules as `.js`.
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    // It reaches src/ and tests/ beside it: TypeScript 6 roots a program at
+    // its tsconfig's directory unless told otherwise.
+    "rootDir": ".."
   },
   "include": ["."],
   // The probe resolves the core to the tree it measures.

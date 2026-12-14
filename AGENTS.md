@@ -44,7 +44,7 @@ repositories:
 | Tests | Vitest + `vite-plugin-svelte` (compiles `.svelte.ts` and the test components), environment `node` (`happy-dom` for `kit.spec.ts`); every suite runs twice, the rune modules compiled for the server and for the client (which also resolves with the `browser` condition, so `svelte` runs effects and `#kit-*` picks the browser half), except `async.spec.ts`, which runs only in a third project, `async`: a client compile in `happy-dom` that compiles the `*.async.svelte` components with `experimental.async`; each project aliases the `#kit-*` imports to the source it runs, and `tsconfig.json` maps them with `paths` |
 | Lint | ESLint 10 flat config (`eslint.config.js`): typescript-eslint 8 type-checked + `@stylistic` + `import-x/no-extraneous-dependencies` |
 | Runtime peer | `svelte >=5` (runes; no `svelte/store`) |
-| CI | `.github/workflows/tests.yml` — Node 22 + 24 on ubuntu and windows and Node 24 on macOS, plus a Bun and a Deno leg and ESLint without `--fix`; `bench.yml` — the benchmark of a pull request against its base, re-run by `bench-label.yml` when its `bench-accepted` label changes |
+| CI | `.github/workflows/tests.yml` — Node 22, 24 and 26 on ubuntu and windows and Node 24 on macOS, plus a Bun and a Deno leg, a TypeScript 6 and a TypeScript 7 leg (7, without a compiler API, compiles only the `tsc` programs) and ESLint without `--fix`; `bench.yml` — the benchmark of a pull request against its base, re-run by `bench-label.yml` when its `bench-accepted` label changes |
 
 ## Commands
 
@@ -1117,7 +1117,7 @@ not RCE/XSS.
   from `src/` when that yields a more deterministic test (e.g. unit-testing
   `loggerFactory`).
 - Wait on awaitable promises or observable state, never on wall-clock sleeps —
-  the CI matrix has six legs and timing-based tests flake on the slow ones.
+  the CI matrix has many legs and timing-based tests flake on the slow ones.
 - **Bug fixes are test-driven (red → green).** Write a test that reproduces the
   bug, confirm it **fails** against the unfixed code, then fix, then watch it
   pass. State that you verified both directions. Commit the regression test
