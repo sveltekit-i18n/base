@@ -1020,7 +1020,10 @@ lists no locale the config serves is passed over, as if the map lacked it. With
 `defineI18n()` the keys are matched beside the config's locales, and the
 visitor's own order of preference decides between a locale served and one a
 key selects: with `en` and `cs` served, `sk, en;q=0.5` gets `cs` and
-`en, sk;q=0.5` gets `en`. A map without
+`en, sk;q=0.5` gets `en`. There, a key selects the first locale served it lists that the visitor did
+not refuse (`q=0`), and none when they refused each: with `sk: 'cs'`,
+`sk, cs;q=0, en;q=0.5` gets `en`. The `'*'` entry reads no header. A map
+without
 `'*'` selects nothing for a locale it does not name. On a host
 [`domains`](#domains) lists, the host's first locale stands in for
 `defaultLocale`, map or not.
@@ -2595,9 +2598,10 @@ candidate that matches, [`en-GB` falling back to `en`](#matchlocalerequested-ava
 3. the `Accept-Language` header; in an app without a server `load`, the
    browser's `navigator.languages`. In this step and the one before, the keys
    of a [`defaultLocale`](#defaultlocale) map are matched beside the locales
-   served, each standing for the locale listed for it, so the range the
-   visitor prefers most decides, and a key that spells it comes before a
-   locale served that it only matches by range;
+   served, each standing for the first locale served listed for it that the
+   visitor did not refuse (`q=0`), so the range the visitor prefers most decides, and
+   a key that spells it comes before a locale served that it only matches by
+   range;
 4. [`defaultLocale`](#defaultlocale), and nothing else of this step where the
    config states it: the locale itself, or what a map lists under `'*'`, served
    as spelled;
