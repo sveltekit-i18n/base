@@ -71,10 +71,11 @@ export namespace Config {
   type ResolveLocales<L> = L extends string ? L : never;
 
   /**
-   * The locales a config type spells – loader locales, `initLocale`,
-   * `fallbackLocale` and the keys of `translations`. Plain `Locale` when it
-   * spells none, and plain `Locale` as soon as ONE source is dynamic: a
-   * half-known set would complete some locales while silently hiding the rest.
+   * The locales a config type spells – loader locales, `initLocale`, a
+   * `fallbackLocale` that is a locale and the keys of `translations`. Plain
+   * `Locale` when it spells none, and plain `Locale` as soon as ONE source is
+   * dynamic: a half-known set would complete some locales while silently
+   * hiding the rest.
    */
   export type LocalesFromConfig<C> = [LocaleSources<C>] extends [never]
     ? Locale
