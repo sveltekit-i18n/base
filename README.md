@@ -280,15 +280,33 @@ translations: {
 }
 ```
 
+### `defaultLocale`
+
+The locale used when the requested one is served by nothing:
+
+```javascript
+defaultLocale: 'en'
+```
+
+It means the same with [`defineI18n()`](#sveltekit) and with `new I18n(config)`, and it loads nothing: a visitor gets it when nothing they prefer is served ([Which locale](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#which-locale)), and `loadTranslations('xx')` for a locale nothing serves activates it. A config that states it selects by it alone, so `fallbackLocale` then only supplies missing translations.
+
+A map selects per requested locale, `'*'` standing for every locale it does not name:
+
+```javascript
+defaultLocale: { sk: 'cs', '*': 'en' }
+```
+
+With `defineI18n()`, a key takes its place in the visitor's own order of preference: one they prefer over a locale served selects before it, and so does one that spells a range which a locale served matches only by range (`pt` beside a served `pt-PT`).
+
 ### `initLocale`
 
-The initial locale, used when nothing else decides:
+**Deprecated** in favour of [`defaultLocale`](#defaultlocale). The initial locale, used when nothing else decides:
 
 ```javascript
 initLocale: 'en'
 ```
 
-With [`defineI18n()`](#sveltekit) it is the locale a visitor gets when nothing they prefer is served, and it loads only when negotiation picks it ([Which locale](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#which-locale)). With `new I18n(config)` the constructor loads it right away, so leave it out of a config whose instance you [`hydrate()`](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#hydrateenvelope) by hand — its load starts before the hand-off can be applied.
+With [`defineI18n()`](#sveltekit), in a config without `defaultLocale`, it is the locale a visitor gets when nothing they prefer is served, and it loads only when negotiation picks it ([Which locale](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#which-locale)). With `new I18n(config)` the constructor loads it right away, so leave it out of a config whose instance you [`hydrate()`](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#hydrateenvelope) by hand — its load starts before the hand-off can be applied.
 
 ### `fallbackLocale`
 

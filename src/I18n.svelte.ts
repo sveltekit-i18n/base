@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { capturesParams, dotNotates, fetchTranslation, hasOwn, loaderName, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, sanitizerFactory, sanitizeTranslationLocales, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { capturesParams, defaultLocaleOf, dotNotates, fetchTranslation, hasOwn, loaderName, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, sanitizeDefaultLocale, sanitizerFactory, sanitizeTranslationLocales, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -357,13 +357,14 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     // `extensions` is a construction-time directive, not configuration state —
     // it is consumed by the constructor and must not land in `#config`.
-    const { initLocale, fallbackLocale, translations, log, extensions, ...rest } = config;
+    const { initLocale, defaultLocale, fallbackLocale, translations, log, extensions, ...rest } = config;
 
     if (log) setLogger(loggerFactory(log));
 
     const sanitize = sanitizerFactory(rest.sanitizeLocales);
 
     const [sanitizedInitLocale] = sanitize(initLocale);
+    const sanitizedDefaultLocale = sanitizeDefaultLocale(defaultLocale, sanitize);
     const [sanitizedFallbackLocale] = sanitize(fallbackLocale);
 
     const loaders = resolveLoaders(rest.loaders, rest.sanitizeLocales);
@@ -372,6 +373,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     this.#config = {
       initLocale: sanitizedInitLocale,
+      ...(sanitizedDefaultLocale !== undefined && { defaultLocale: sanitizedDefaultLocale }),
       fallbackLocale: sanitizedFallbackLocale,
       translations,
       ...rest,
@@ -1297,9 +1299,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   }
 
   #resolveLocale(inputLocale?: Config.Locale): Config.Locale | undefined {
-    const { fallbackLocale } = this.#config ?? {};
+    const { defaultLocale, fallbackLocale } = this.#config ?? {};
 
-    if (!inputLocale && !fallbackLocale) return undefined;
+    if (!inputLocale && !defaultLocale && !fallbackLocale) return undefined;
 
     const all = this.#served();
 
@@ -1307,22 +1309,24 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // non-standard warning for a lookup that cannot succeed anyway.
     if (!all.length) return undefined;
 
-    if (inputLocale) {
-      // Sanitized once per lookup rather than once per candidate locale.
-      const sanitized = this.#sanitize(inputLocale);
+    // Sanitized once per lookup rather than once per candidate locale.
+    const sanitized = inputLocale ? this.#sanitize(inputLocale) : [];
 
-      const match = all.find((known) => sanitized.includes(known));
+    const match = all.find((known) => sanitized.includes(known));
 
-      if (match) return match;
-    }
+    if (match) return match;
 
-    // The fallback is held sanitized.
+    // A config that states `defaultLocale` selects by it alone. Both are held
+    // sanitized.
+    if (defaultLocale) return defaultLocaleOf(defaultLocale, sanitized, all);
+
     return fallbackLocale && all.includes(fallbackLocale) ? fallbackLocale : undefined;
   }
 
   /**
-   * Whether nothing serves `locale` — no loader, no translations and no
-   * `fallbackLocale` — so a request for it changes nothing. Until a locale is
+   * Whether nothing serves `locale` — no loader, no translations and neither
+   * `defaultLocale` nor, without it, `fallbackLocale` — so a request for it
+   * changes nothing. Until a locale is
    * known, any request is kept: a config loaded later may serve it.
    */
   #unserved(locale: Config.Locale): boolean {

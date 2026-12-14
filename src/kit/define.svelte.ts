@@ -6,7 +6,7 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, resolveLoaders, routedPathname, routeParams, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeParams, sanitizeDefaultLocale, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -83,9 +83,16 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   const sanitized = (locale: string | null | undefined): string | undefined => (locale ? sanitize(locale)[0] : undefined);
 
   let configured: Configured | undefined;
-  // `initLocale` and `fallbackLocale`, spelled as the config's locales are and
-  // so sanitized alike.
+  // The negotiation's last candidates in a config without `defaultLocale`,
+  // and `fallbackLocale`, each spelled as the config's locales are and so
+  // sanitized alike.
   let defaults: Array<string | undefined> = [];
+  let fallback: string | undefined;
+  // What `defaultLocale` selects for each locale it names and, under `'*'`,
+  // for every other: the first locale served of those it lists.
+  let selection: Record<string, string> = {};
+  // The locales a `defaultLocale` map names.
+  let keys: string[] = [];
 
   // Resolved on first use, never at import, and once: resolving the loaders
   // and sanitizing reports what is wrong with them.
@@ -103,7 +110,18 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
       configured = { locales: [], handOver: false, loaders: [] };
     }
 
-    defaults = [sanitized(config.initLocale), sanitized(config.fallbackLocale)];
+    const stated = sanitizeDefaultLocale(config.defaultLocale, sanitize);
+
+    selection = Object.fromEntries(Object.entries(typeof stated === 'string' ? { [DEFAULT_OF_ALL]: stated } : stated ?? {}).flatMap(([key, listed]) => {
+      // As spelled, which is how the core reads it.
+      const locale = [listed].flat().find((candidate) => configured?.locales.includes(candidate));
+
+      return locale === undefined ? [] : [[key, locale]];
+    }));
+    keys = Object.keys(selection).filter((key) => key !== DEFAULT_OF_ALL);
+    fallback = sanitized(config.fallbackLocale);
+    // A config that states `defaultLocale` selects by it alone.
+    defaults = stated ? [] : [sanitized(config.initLocale), fallback];
 
     return configured;
   };
@@ -184,6 +202,18 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   const translation = binding<Translation>('pathnames', TRANSLATION, ['canonical', 'served', 'localizePath'], UNTRANSLATED, 'takes what `translatePathnames(table)` of a compatible version of the package returns. No pathname is translated');
   const hosting = binding<Hosting>('domains', HOSTING, ['locales', 'origin'], UNHOSTED, 'takes what `localeDomains(map)` of a compatible version of the package returns. No locale is served at a domain');
 
+  // What a visitor's request selects: the locale it names among those served,
+  // or the one `defaultLocale` selects for it, whichever the request prefers.
+  const requested = (request: string | readonly string[] | null | undefined, available: readonly string[]): string | undefined => {
+    const named = keys.filter((key) => !available.includes(key));
+
+    if (!named.length) return matchLocale(request, available);
+
+    const match = matchLocale(request, [...available, ...named]);
+
+    return match === undefined || available.includes(match) ? match : read(selection, match);
+  };
+
   const negotiate = (event: Kit.Event<Params>, ranges: string | readonly string[] | null | undefined): Negotiated => {
     // First: it sets the config's logger, which `preferred`, the pathnames
     // and the domains report through.
@@ -200,14 +230,21 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
     if (pageLocale !== undefined) return { locale: pageLocale, preferred: !hosted || read === translation().canonical(event.url.pathname).locale };
 
-    const chosen = matchLocale(visitorSanitized(preferred(event)), available);
+    const asked = visitorSanitized(preferred(event));
+    // A host `domains` lists reads no key.
+    const chosen = hosted ? matchLocale(asked, available) : requested(asked, available);
 
     if (chosen !== undefined) return { locale: chosen, preferred: true };
 
     return {
       // Last, the host's first locale, or the first locale served: a config
       // that serves one never renders a page without a locale.
-      locale: (hosted ? [ranges] : [ranges, ...defaults]).reduce<string | undefined>((found, candidate) => found ?? matchLocale(candidate, available), undefined) ?? available[0],
+      locale: (hosted
+        ? matchLocale(ranges, available)
+        : requested(ranges, available)
+          ?? defaults.reduce<string | undefined>((found, candidate) => found ?? matchLocale(candidate, available), undefined)
+          ?? selection[DEFAULT_OF_ALL])
+        ?? available[0],
       preferred: false,
     };
   };
@@ -254,7 +291,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   // nothing again, or one of them has no id, whose record no snapshot shows.
   const records = (locale: string, route: string): Snapshot.LoadRecord[] | undefined => {
     const selected = resolved().loaders.flatMap((loader) => {
-      const params = loader.locale === locale || loader.locale === defaults[1] ? routeParams(loader.routes, route) : undefined;
+      const params = loader.locale === locale || loader.locale === fallback ? routeParams(loader.routes, route) : undefined;
 
       return params ? [{ id: loader.id, signature: paramsSignature(params), cache: loader.cache }] : [];
     });

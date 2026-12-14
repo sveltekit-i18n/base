@@ -393,7 +393,8 @@ repositories:
 - **Locales ride a fourth class type parameter**
   (`I18n<ParserParams, ParserOutput, TranslationSchema, LocaleUnion>`), not an
   intersection. The loader locales, `initLocale`, `fallbackLocale` and
-  `translations` keys a config spells narrow the inputs (`setLocale`,
+  `translations` keys a config spells (`defaultLocale` feeds nothing) narrow
+  the inputs (`setLocale`,
   `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`,
   `fallbackLocales`, assigning `locale`) and the reads (`locale`,
   `locales`, the locales `fallbackLocales` returns) alike; the translation
@@ -470,7 +471,9 @@ repositories:
   the tab was heading for then. The context key and the
   key of the pass in `data` are one `Symbol.for`. `initLocale` and
   `extensions` are stripped from the instances it builds: `initLocale` is a
-  negotiation candidate instead, and the wiring drives the core while
+  negotiation candidate instead, in a config without `defaultLocale`.
+  `defaultLocale` stays on the instances and is the one default where the
+  config states it (`fallbackLocale` is then no candidate). The wiring drives the core while
   `data.i18n`, `use()` and `get()` hand out what the extensions make of it. The server
   half and `BROWSER` resolve through the `imports` map (`#kit-server`,
   `#kit-env`) by the `browser` condition, so the exports are annotated from
@@ -519,7 +522,7 @@ repositories:
   none of it. The map's keys are origins, read by `URL`; its values a locale
   or a list of them, the host's own first, and a locale belongs to one
   origin. A host the map lists negotiates the same candidates among its own
-  locales alone, and falls back to its first in place of `initLocale`,
+  locales alone, and falls back to its first in place of `defaultLocale`, `initLocale`,
   `fallbackLocale` and the first locale served; that fallback is no
   visitor's choice, so it never sets `preferred`, or a prerendered page would
   carry the build's host into a navigation. A host it does not list (a dev
