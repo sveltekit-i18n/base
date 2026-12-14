@@ -32,6 +32,33 @@ it('the server load', async () => {
   record(`the server load, a page render (${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => load(event())));
 }, 600_000);
 
+it('the negotiation', async () => {
+  const letters = Array.from({ length: 20 }, (_, i) => String.fromCharCode(97 + i));
+  const data = table(20, 'namespaces');
+  // Each key lists a locale of its own.
+  const defaultLocale = { ...Object.fromEntries(letters.map((letter) => [`x${letter}`, `s${letter}`])), '*': 'en' };
+  const { load } = defineI18n({ parser, log, loaders: loaders(data, ['en', ...letters.map((letter) => `s${letter}`)]), defaultLocale });
+  const request = (header: string) => ({ ...event(), isDataRequest: true, request: new Request('https://x.test/', { headers: { 'accept-language': header } }) });
+  const headers = {
+    'a browser\'s header': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
+    'a header that refuses a locale': 'xd, sd;q=0, en;q=0.5',
+    'a header of 100 ranges, of several subtags, that refuses every locale a key lists': [
+      ...letters.map((letter) => `s${letter};q=0`),
+      ...Array.from({ length: 79 }, (_, i) => `y${letters[i % 20]}${letters[Math.floor(i / 20)]}-abcd-ef-ghijk-lmnop-qrstu-vwxyz;q=0.5`),
+      'en;q=0.1',
+    ].join(','),
+  };
+
+  for (const [name, header] of Object.entries(headers)) {
+    const asked = request(header);
+
+    // A base that reads no refusal answers `sd` to the second header.
+    expect(['en', 'sd']).toContain((await load(asked)).i18n.locale);
+
+    record(`the server load, a data request under a defaultLocale map of 20 keys, ${name}`, 'time', 'µs', await timeAsync(async () => { for (let i = 0; i < 1_000; i++) await load(asked); }));
+  }
+}, 600_000);
+
 it('the universal load', async () => {
   const data = table(KEYS, 'namespaces');
   const { load } = defineI18n({ parser, log, loaders: loaders(data, ['en', 'cs']) });

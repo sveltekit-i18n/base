@@ -408,6 +408,42 @@ describe('/kit', () => {
       expect([await locale('sk,en;q=0.5'), await locale('pt-PT', 'sk, en;q=0.5')]).toEqual(['cs', 'cs']);
     });
 
+    it('reads no defaultLocale key for a visitor who refused the locale it selects', async () => {
+      const loaders = ['en', 'cs', 'cs-CZ'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
+      const locale = async (defaultLocale: Record<string, string | string[]>, lang: string, cookie?: string) => (await setup({ loaders, defaultLocale }, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;
+      const map = { sk: 'cs', '*': 'en' };
+
+      // `*` reaches no key around a refusal: neither served locale is wanted, so `'*'` answers.
+      expect(await locale(map, 'en;q=0, cs;q=0, *')).toBe('en');
+      expect(await locale(map, 'sk, cs;q=0, en;q=0.5')).toBe('en');
+      expect(await locale(map, 'sk, cs;q=0')).toBe('en');
+      expect(await locale(map, 'sk, *;q=0')).toBe('en');
+      // What `preferredLocale` answers is read the same way.
+      expect(await locale(map, 'cs', 'sk, cs;q=0, en;q=0.5')).toBe('en');
+      // A refusal of another locale, or one a finer range of the request overrides, keeps no key out.
+      expect(await locale(map, 'sk, en;q=0')).toBe('cs');
+      expect(await locale({ sk: 'cs-CZ', '*': 'en' }, 'sk, cs;q=0, cs-CZ;q=0.5')).toBe('cs-CZ');
+      expect(await locale({ sk: 'cs-CZ', '*': 'en' }, 'sk, cs;q=0')).toBe('en');
+      // The refusal is read apart from case, and for a key reached by range.
+      expect(await locale({ sk: 'cs-CZ', '*': 'en' }, 'sk, CS-cz;q=0')).toBe('en');
+      expect(await locale(map, 'sk-SK, cs;q=0')).toBe('en');
+      // A key selects the first locale it lists that the visitor did not refuse.
+      expect(await locale({ sk: ['cs', 'cs-CZ', 'en'], '*': 'en' }, 'sk, cs;q=0, cs-CZ;q=0.5')).toBe('cs-CZ');
+      expect(await locale({ sk: ['cs', 'cs-CZ'], '*': 'en' }, 'sk, cs-CZ;q=0')).toBe('cs');
+      expect(await locale({ sk: ['cs', 'en'] }, 'sk, cs;q=0')).toBe('en');
+      // Without `'*'`, the first locale served answers once no key does.
+      expect(await locale({ sk: 'cs' }, 'sk, cs;q=0')).toBe('en');
+      expect(await locale({ toString: 'cs', '*': 'en' }, 'tostring, cs;q=0')).toBe('en');
+      // A key that is left out leaves its range to the next candidate.
+      expect(await locale({ 'sk-SK': 'cs', sk: 'en' }, 'sk-SK, cs;q=0')).toBe('en');
+      expect(await locale({ cs: 'en' }, 'cs-CZ;q=0.5, cs, en;q=0')).toBe('cs');
+
+      // What `sanitizeLocales` makes of the locales is what a refusal is read against.
+      const shouting = setup({ loaders, defaultLocale: map, sanitizeLocales: (candidate: string) => candidate.toUpperCase() });
+
+      expect((await shouting.load(serverEvent('/', { lang: 'sk, cs;q=0', isDataRequest: true }))).i18n.locale).toBe('EN');
+    });
+
     it('reads the locales a defaultLocale lists as spelled, and its keys by range, prototype names included', async () => {
       const loaders = (...locales: string[]) => locales.map((locale) => ({ locale, namespace: 'common', loader: async () => ({}) }));
       const locale = async (config: Record<string, any>, lang: string, cookie?: string) => (await setup(config, { preferredLocale: (event) => event.cookies?.get('lang') }).load(serverEvent('/', { lang, cookie, isDataRequest: true }))).i18n.locale;

@@ -371,18 +371,28 @@ const byPreference = (a: LanguageRange, b: LanguageRange): number => (
   || a.order - b.order
 );
 
-/**
- * Matches what a visitor asked for against the locales an app actually has.
- *
- * `requested` is an `Accept-Language` field value, a single locale, or a
- * preference list such as `navigator.languages`; `available` is the configured
- * set, and the winner is returned as IT spells it. A miss is `undefined` rather
- * than a guess – what a miss means is the caller's to decide.
- */
-export const matchLocale = <const L extends string>(
-  requested: string | readonly string[] | null | undefined,
-  available: readonly L[],
-): L | undefined => {
+// Anything that is not a field value carries no preference – an absent
+// header, a parsed body, a mistyped local. Reading one is a miss, not a throw.
+const requestedRanges = (requested: unknown): LanguageRange[] => parseRanges(
+  typeof requested === 'string'
+    ? requested
+    : Array.isArray(requested)
+      ? requested.slice(0, MAX_RANGES).filter((value) => typeof value === 'string').join(',')
+      : '',
+);
+
+// A visitor's request, read once: its ranges of a positive weight, in the
+// order of its preference, and the ranges it refuses (`q=0`).
+type LocaleRequest = { preferred: LanguageRange[]; refusals: LanguageRange[] };
+
+export const readRequest = (requested: string | readonly string[] | null | undefined): LocaleRequest => {
+  const parsed = requestedRanges(requested);
+
+  return { preferred: parsed.filter(({ q }) => q > 0).sort(byPreference), refusals: parsed.filter(({ q }) => !q) };
+};
+
+// What a request selects among `available`, as `matchLocale` documents it.
+export const matchRequest = <const L extends string>({ preferred, refusals }: LocaleRequest, available: readonly L[]): L | undefined => {
   // Narrowing `available` in place would widen it to `any[]` and take the
   // locale union down with it, so the guard hands the value back as it is
   // declared.
@@ -393,17 +403,6 @@ export const matchLocale = <const L extends string>(
   ), []);
 
   if (!candidates.length) return undefined;
-
-  // Anything that is not a field value carries no preference – an absent
-  // header, a parsed body, a mistyped local. Reading one is a miss, not a throw.
-  const field = typeof requested === 'string'
-    ? requested
-    : Array.isArray(requested)
-      ? requested.slice(0, MAX_RANGES).filter((value) => typeof value === 'string').join(',')
-      : '';
-
-  const parsed = parseRanges(field);
-  const refusals = parsed.filter(({ q }) => !q);
 
   // RFC 2616's longest-matching-range rule, reduced to the only comparison it
   // ever needs: a refusal loses to a strictly more specific positive match. A
@@ -429,11 +428,33 @@ export const matchLocale = <const L extends string>(
     return candidates.find(({ folded }) => folded.startsWith(`${range}-`) && accepted(folded, specificityOf(range)))?.locale;
   };
 
-  return parsed
-    .filter(({ q }) => q > 0)
-    .sort(byPreference)
-    .reduce<L | undefined>((match, { range }) => match ?? select(range), undefined);
+  return preferred.reduce<L | undefined>((match, { range }) => match ?? select(range), undefined);
 };
+
+// Whether a request refuses `locale` and asks for it by no range that beats
+// the refusal. Only a range of the locale's language, or `*`, can ask for it.
+export const refusesLocale = ({ preferred, refusals }: LocaleRequest, locale: string): boolean => {
+  const folded = locale.toLowerCase();
+
+  if (!refusals.some(({ range }) => covers(range, folded))) return false;
+
+  const [language] = folded.split('-', 1);
+
+  return matchRequest({ refusals, preferred: preferred.filter(({ range }) => range === WILDCARD || covers(language, range)) }, [locale]) === undefined;
+};
+
+/**
+ * Matches what a visitor asked for against the locales an app actually has.
+ *
+ * `requested` is an `Accept-Language` field value, a single locale, or a
+ * preference list such as `navigator.languages`; `available` is the configured
+ * set, and the winner is returned as IT spells it. A miss is `undefined` rather
+ * than a guess – what a miss means is the caller's to decide.
+ */
+export const matchLocale = <const L extends string>(
+  requested: string | readonly string[] | null | undefined,
+  available: readonly L[],
+): L | undefined => (Array.isArray(available) && available.length ? matchRequest(readRequest(requested), available) : undefined);
 
 // The scripts Unicode writes right to left, the historic ones and the ISO 15924
 // variants of the living ones (`Aran`, `Syre`) included.

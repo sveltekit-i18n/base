@@ -6,7 +6,7 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, matchRequest, oneLeadingSlash, paramsSignature, quietlySanitized, readRequest, refusesLocale, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -89,8 +89,8 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   let defaults: Array<string | undefined> = [];
   let fallback: Config.FallbackLocale;
   // What `defaultLocale` selects for each locale it names and, under `'*'`,
-  // for every other: the first locale served of those it lists.
-  let selection: Record<string, string> = {};
+  // for every other: the locales served of those it lists.
+  let selection: Record<string, string[]> = {};
   // The locales a `defaultLocale` map names.
   let keys: string[] = [];
 
@@ -114,9 +114,9 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
     selection = Object.fromEntries(Object.entries(typeof stated === 'string' ? { [DEFAULT_OF_ALL]: stated } : stated ?? {}).flatMap(([key, listed]) => {
       // As spelled, which is how the core reads it.
-      const locale = [listed].flat().find((candidate) => configured?.locales.includes(candidate));
+      const served = [listed].flat().filter((candidate) => configured?.locales.includes(candidate));
 
-      return locale === undefined ? [] : [[key, locale]];
+      return served.length ? [[key, served]] : [];
     }));
     keys = Object.keys(selection).filter((key) => key !== DEFAULT_OF_ALL);
     fallback = sanitizeSelection(config.fallbackLocale, sanitize, true);
@@ -204,14 +204,31 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
   // What a visitor's request selects: the locale it names among those served,
   // or the one `defaultLocale` selects for it, whichever the request prefers.
+  // A key selects the first locale it lists that the request does not refuse.
   const requested = (request: string | readonly string[] | null | undefined, available: readonly string[]): string | undefined => {
     const named = keys.filter((key) => !available.includes(key));
 
     if (!named.length) return matchLocale(request, available);
 
-    const match = matchLocale(request, [...available, ...named]);
+    const asked = readRequest(request);
 
-    return match === undefined || available.includes(match) ? match : read(selection, match);
+    if (!asked.refusals.length) {
+      const match = matchRequest(asked, [...available, ...named]);
+
+      return match === undefined || available.includes(match) ? match : selection[match][0];
+    }
+
+    const refused = new Map<string, boolean>();
+    const stands = (locale: string): boolean => {
+      const known = refused.get(locale) ?? refusesLocale(asked, locale);
+
+      refused.set(locale, known);
+
+      return !known;
+    };
+    const match = matchRequest(asked, [...available, ...named.filter((key) => selection[key].some(stands))]);
+
+    return match === undefined || available.includes(match) ? match : selection[match].find(stands);
   };
 
   const negotiate = (event: Kit.Event<Params>, ranges: string | readonly string[] | null | undefined): Negotiated => {
@@ -243,7 +260,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
         ? matchLocale(ranges, available)
         : requested(ranges, available)
           ?? defaults.reduce<string | undefined>((found, candidate) => found ?? matchLocale(candidate, available), undefined)
-          ?? selection[DEFAULT_OF_ALL])
+          ?? selection[DEFAULT_OF_ALL]?.[0])
         ?? available[0],
       preferred: false,
     };
