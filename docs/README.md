@@ -1567,6 +1567,18 @@ const minimal = (i18n) => ({
   — adds a `T` component that renders the Markdown a message carries
   (CommonMark's inline syntax) as elements and Svelte components, with no
   `{@html}`.
+- [`@sveltekit-i18n/extension-slate`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-slate)
+  — adds a `T` component that renders the [Slate](https://docs.slatejs.org)
+  rich-text documents a catalogue holds, as a headless CMS such as Strapi
+  delivers them, as elements and Svelte components, with no `{@html}`.
+- [`@sveltekit-i18n/extension-portable-text`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-portable-text),
+  [`@sveltekit-i18n/extension-prosemirror`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-prosemirror)
+  and
+  [`@sveltekit-i18n/extension-contentful`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-contentful)
+  — each adds a `T` component that renders the rich-text documents of its
+  format the same way: [Portable Text](https://www.portabletext.org), as
+  Sanity delivers it, ProseMirror and Tiptap JSON, as Storyblok delivers it,
+  and Contentful's rich text.
 - [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access)
   — keys as members of `t`: `i18n.t.home.title()` beside
   `i18n.t('home.title')`, typed from the [`schema`](#schema).
@@ -1576,9 +1588,11 @@ others: `[typedAccess, stores]` hands out the tree as `$t.home.title()`, and
 with `[html(…), stores]` the component is at `instance.T`, as
 with `markdown` in `html`'s place. `html` or `markdown` after `typedAccess`
 adds `T` beside the tree, while before it `T` is typed at `instance.T` only.
-Each of the two adds `T`, so an instance takes one of them: the second in a
-pipe throws at construction, with `extension-html` 3.0.3 or later; an older
-`html` after `markdown` replaces its `T` without a word. Each package's README
+`html`, `markdown`, `slate` and the other rich-text formats each add a format
+to the one `T`, from `extension-html` and `extension-markdown` 3.1, and their
+`match` option says which messages a format takes. Before 3.1 an instance takes one of the two:
+the second in a pipe throws at construction, with `extension-html` 3.0.3 or
+later; an older `html` after `markdown` replaces its `T` without a word. Each package's README
 has the details, and
 [lib's examples](https://github.com/sveltekit-i18n/lib/tree/master/examples#extensions)
 run each one.
@@ -2697,7 +2711,7 @@ imports `translatePathnames` from `sveltekit-i18n/kit` (3.5 or later).
 export { reroute } from '#lib/i18n.js';
 ```
 
-[`reroute`](https://svelte.dev/docs/kit/hooks#Universal-hooks-reroute) serves
+[`reroute`](https://svelte.dev/docs/kit/hooks#reroute) serves
 a translated pathname from the route of its canonical one: `/cs/produkty/42`
 renders `src/routes/products/[id]`. Without the hook, a translated pathname
 reaches no route. It serves a page only at a pathname `localizePath` gives
@@ -3847,7 +3861,7 @@ straight to [`setLocale()`](#setlocalelocale).
    that finds nothing is the range **as written** tried once more as a prefix,
    so a request for `en` also reaches a configured `en-GB`.
 2. **One result, or none** – a miss is `undefined` rather than a guess. What a
-   miss means stays yours to decide, usually [`fallbackLocale`](#fallbacklocale).
+   miss means stays yours to decide, usually [`defaultLocale`](#defaultlocale).
 3. **`q` weights** order the ranges, and `q=0` refuses one – beaten only by a
    strictly more specific range that matched.
 4. **`*`** is read the way HTTP reads it: a preference of its own, consulted
@@ -4477,6 +4491,12 @@ that reads the routes of a loader off its types (`Loader.LoaderModule`, or
 on every route that is neither a string nor a `RegExp` no longer compiles: it
 has to handle a function first.
 
+**The `debug` lines of a missing key read differently.** With a
+`fallbackLocale` that is a locale they no longer name it: `Trying its
+fallback.` and `in the fallback of 'cs'.`, where 3.4 logged `Trying fallback
+'en'` and `in fallback 'en'.`. With a map they name the locales it lists. A
+custom logger that matches on the text has to follow.
+
 ### New
 
 - A predicate in [`routes`](#routes-optional), given the bare route path.
@@ -4491,6 +4511,15 @@ has to handle a function first.
 
 - [`initLocale`](#initlocale): state [`defaultLocale`](#defaultlocale) instead. It is more than a rename: a config that states `defaultLocale` selects by it alone, in place of [`fallbackLocale`](#fallbacklocale), so a `setLocale()` of a locale nothing serves activates a served `defaultLocale`, whatever `fallbackLocale` says and without one too, and with `/kit` a `defaultLocale` nothing serves is followed by the first locale served, where `initLocale` was followed by `fallbackLocale`. With `new I18n(config)`, where `initLocale` also starts a load in the constructor, add that load yourself: `i18n.loadTranslations(locale)`, or the `loadTranslations(locale, route)` your `load` calls. It is scheduled for removal in the next major.
 - `Loader.RouteMatcher`, the object with a `test` method: pass a predicate instead. A function carrying `test` still reads as one. It is scheduled for removal in the next major.
+
+### Companion releases
+
+- [`@sveltekit-i18n/extension-slate`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-slate) 3.0 is new: a `T` component that renders the Slate rich-text documents a catalogue holds, with the [detector](#document-detection) that tells a schema generator which keys hold one.
+- [`@sveltekit-i18n/extension-portable-text`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-portable-text), [`@sveltekit-i18n/extension-prosemirror`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-prosemirror) and [`@sveltekit-i18n/extension-contentful`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-contentful) 3.0 are new: the same for Portable Text (Sanity), for ProseMirror and Tiptap JSON (Storyblok) and for Contentful's rich text. Strapi's Blocks field delivers a Slate document, which `extension-slate` renders.
+- [`@sveltekit-i18n/extension-html`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-html) and [`@sveltekit-i18n/extension-markdown`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-markdown) 3.1 share one `T`: an instance takes both, and `extension-slate` beside them, and `match` says which messages a format renders. Their `<T>` takes the keys of the registered `documents`. Both need base 3.5.
+- [`@sveltekit-i18n/extension-stores`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-stores) 3.3 passes `fallbackLocales` through.
+- [`@sveltekit-i18n/typegen`](https://github.com/sveltekit-i18n/typegen) 3.2 takes `documents`, the detectors it asks which keys hold a document, and registers those keys as `SvelteKitI18n.Register['documents']`. No earlier version reads a detector.
+- [`sveltekit-i18n`](https://github.com/sveltekit-i18n/lib) 3.6 re-exports `Matcher`, and `matchLoaders` from `sveltekit-i18n/utils`.
 
 ---
 
