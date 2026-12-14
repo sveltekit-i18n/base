@@ -3670,18 +3670,19 @@ are the ways to hydrate that first page without a request.
 
 ## Utilities
 
-Five pure helpers are published separately: three the instance uses
+Six pure helpers are published separately: three the instance uses
 internally, for the cases where consumer code has to match the library's own
-behavior, and two the instance never calls, for deciding which locale to ask it
-for and which direction that locale is written in. Beside them,
+behavior, one that names what a load runs through the selection the instance
+itself uses, and two the instance never calls, for deciding which locale to
+ask it for and which direction that locale is written in. Beside them,
 `loggerFactory` builds a logger the way the instance builds its own from
 [`log`](#loglevel), for what the app routes through the same channel:
 
 ```javascript
-import { loggerFactory, matchLocale, resolveLoaders, sanitizeLocales, textDirection, toDotNotation } from '@sveltekit-i18n/base/utils';
+import { loggerFactory, matchLoaders, matchLocale, resolveLoaders, sanitizeLocales, textDirection, toDotNotation } from '@sveltekit-i18n/base/utils';
 ```
 
-The rest of the internals stays private – the subpath exports these six, plus
+The rest of the internals stays private – the subpath exports these seven, plus
 the `DotNotation` type they are described with.
 
 ### `toDotNotation(input, preserveArrays?)`
@@ -3770,6 +3771,47 @@ on every run and in every process, and a string route and a pattern with the
 same text yield different ids. How a route is **spelled** decides the id, not
 what it matches, and a predicate or a custom matcher contributes only that it is one. Loaders
 whose content would give them the same id get `null` instead.
+
+---
+
+### `matchLoaders(config, locale, route)`
+
+**Type:** `(config: Pick<Config.T, 'loaders' | 'sanitizeLocales' | 'defaultLocale' | 'fallbackLocale' | 'translations'>, locale: string, route: string) => Loader.Match[]`
+
+Names the loaders a load of `locale` on `route` runs, each with the params
+its [`routes`](#loaders) yield there, for code that has to know before any
+instance loads – a prefetch of the catalogues a URL needs, a build step that
+lists what each page loads, a debug view:
+
+```javascript
+import { matchLoaders } from '@sveltekit-i18n/base/utils';
+
+matchLoaders(config, 'cs', '/articles/first');
+// [{ loader: { locale: 'cs', namespace: 'article', id, ... }, params: { slug: 'first' } }, ...]
+```
+
+It reads the config as an instance built from it does on its first load:
+
+- `locale` goes through [`sanitizeLocales`](#sanitizelocales), and one the
+  config does not serve selects what [`defaultLocale`](#defaultlocale) or, in
+  a config without it, [`fallbackLocale`](#fallbacklocale) gives it. The
+  result is empty when no locale is selected, and for an empty `locale`,
+  which no load takes.
+- The loaders are those of the selected locale and of its
+  [fallbacks](#fallbacklocale), in `loaders` order, as
+  [`resolveLoaders()`](#resolveloadersloaders-sanitizelocales) returns them.
+- A loader is listed when it has no `routes` or one of them matches `route`,
+  with the params of its first matching route: `{}` unless that route is a
+  `RegExp` with named groups.
+- `route` is the path without [`basePath`](#basepath), as a loader receives
+  it; nothing is stripped here.
+
+It calls no loader and knows nothing of what an instance has loaded already,
+so it lists a loader whose translations an instance would not fetch again.
+Each call resolves the config's loaders anew: a loader it returns is no
+object an earlier call returned (compare loaders by `id`, where one has it),
+and what is wrong with a loader is logged by every call, but for the
+deprecated `key`, which is reported once per descriptor.
 
 ---
 
@@ -4440,6 +4482,7 @@ has to handle a function first.
 - [`defaultLocale`](#defaultlocale), the locale used when the requested one is served by nothing, the same with `/kit` and without it. It loads nothing. It takes a locale, or a map that selects per requested locale (`{ sk: 'cs', '*': 'en' }`). A config that states it selects by it alone: [`fallbackLocale`](#fallbacklocale) there only supplies missing translations, so a request for a locale nothing serves no longer activates `fallbackLocale`, and `/kit` tries neither it nor `initLocale`. A config without it behaves as it did.
 - [`fallbackLocale`](#fallbacklocale) takes a map that names the fallbacks per locale, one locale or an ordered list (`{ sk: ['cs', 'en'], '*': 'en' }`). A load then loads the active locale with its own list alone. `Config.FallbackLocale` is a locale or such a map now, so code that reads a config's `fallbackLocale` as a string has to tell the two apart, or read [`fallbackLocales()`](#fallbacklocaleslocale) instead.
 - [`fallbackLocales(locale?)`](#fallbacklocaleslocale) on the instance, the locales a key missing from a locale is read in, for code that reads the tables itself.
+- [`matchLoaders(config, locale, route)`](#matchloadersconfig-locale-route) from `@sveltekit-i18n/base/utils`, the loaders a load of a locale on a route runs and the params its routes yield, with the `Loader.Match` type it returns.
 - `Extension.Documents`, `Extension.DocumentsFactory` and `Extension.DocumentsContext`, the types of the [detector](#document-detection) a rich-text extension ships for a schema generator.
 
 ### Deprecated

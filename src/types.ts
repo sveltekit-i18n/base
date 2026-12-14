@@ -465,6 +465,16 @@ export namespace Loader {
   };
 
   /**
+   * A loader a load runs, as `matchLoaders` from `/utils` returns it, with the
+   * params its routes yield on the route: `{}` for a loader without `routes`
+   * or without a named group.
+   */
+  export type Match = {
+    loader: Resolved;
+    params: Params;
+  };
+
+  /**
    * What `preload()` resolves to: a token for the next activating call of the
    * same locale and route, which takes it as `{ preloaded }` and shows what the
    * preload fetched instead of fetching it again. It serves one call, of the

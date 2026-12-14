@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { capturesParams, defaultLocaleOf, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -1338,18 +1338,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // non-standard warning for a lookup that cannot succeed anyway.
     if (!all.length) return undefined;
 
-    // Sanitized once per lookup rather than once per candidate locale.
-    const sanitized = inputLocale ? this.#sanitize(inputLocale) : [];
-
-    const match = all.find((known) => sanitized.includes(known));
-
-    if (match) return match;
-
-    // A config that states `defaultLocale` selects by it alone. Both are held
-    // sanitized.
-    if (defaultLocale) return defaultLocaleOf(defaultLocale, sanitized, all);
-
-    return listedForAll(fallbackLocale).find((locale) => all.includes(locale));
+    // Sanitized once per lookup rather than once per candidate locale. The
+    // config holds both selections sanitized.
+    return selectLocale(inputLocale ? this.#sanitize(inputLocale) : [], all, defaultLocale, fallbackLocale);
   }
 
   /**
@@ -1452,7 +1443,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const { loaders = [] } = config ?? {};
     const fallbacks = this.#fallbacks(sanitizedLocale);
-    const selected = loaders.filter(({ locale }) => locale === sanitizedLocale || fallbacks.includes(locale));
+    const selected = localeLoaders(loaders, sanitizedLocale, fallbacks);
 
     this.#byLocale.loaders.set(sanitizedLocale, selected);
 
@@ -1464,11 +1455,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * match `route`, with the params the route yields for each.
    */
   #matchLoaders(sanitizedLocale: Config.Locale, route: string): LoadRequest[] {
-    return this.#localeLoaders(sanitizedLocale).flatMap((loader) => {
-      const params = routeParams(loader.routes, route);
-
-      return params ? [{ loader, params, signature: paramsSignature(params) }] : [];
-    });
+    return routeLoaders(this.#localeLoaders(sanitizedLocale), route).map((match) => ({ ...match, signature: paramsSignature(match.params) }));
   }
 
   /**
