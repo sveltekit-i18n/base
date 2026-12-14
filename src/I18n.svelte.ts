@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { capturesParams, defaultLocaleOf, dotNotates, fetchTranslation, hasOwn, loaderName, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, sanitizeDefaultLocale, sanitizerFactory, sanitizeTranslationLocales, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { capturesParams, defaultLocaleOf, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -336,14 +336,13 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   /**
    * The locales a key missing from `locale` is read in, in order and without
    * `locale` itself, each as `sanitizeLocales` spells it. Without `locale`,
-   * those of the active one. Empty when the config states no `fallbackLocale`,
-   * `locale` is it or there is no locale to read.
+   * those of the active one. Empty when the config states no `fallbackLocale`
+   * or lists none for `locale` but itself, or there is no locale to read.
    */
   fallbackLocales = (locale?: Config.LocaleInput<LocaleUnion>): Config.LocaleInput<LocaleUnion>[] => {
-    const fallbackLocale = this.#config?.fallbackLocale;
     const [target = locale] = locale === undefined ? [this.#locale] : this.#sanitize(locale);
 
-    return fallbackLocale && target && fallbackLocale !== target ? [fallbackLocale] : [];
+    return target ? [...this.#fallbacks(target)] : [];
   };
 
   // -- configuration ----------------------------------------------------------
@@ -364,8 +363,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const sanitize = sanitizerFactory(rest.sanitizeLocales);
 
     const [sanitizedInitLocale] = sanitize(initLocale);
-    const sanitizedDefaultLocale = sanitizeDefaultLocale(defaultLocale, sanitize);
-    const [sanitizedFallbackLocale] = sanitize(fallbackLocale);
+    const sanitizedDefaultLocale = sanitizeSelection(defaultLocale, sanitize);
+    const sanitizedFallbackLocale = sanitizeSelection(fallbackLocale, sanitize, true);
 
     const loaders = resolveLoaders(rest.loaders, rest.sanitizeLocales);
 
@@ -540,7 +539,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const target = route === undefined ? this.#route ?? '' : withoutBasePath(route, this.#config?.basePath);
 
-    this.#invalidateExpired(resolved, this.#config?.fallbackLocale);
+    this.#invalidateExpired(resolved, ...this.#fallbacks(resolved));
     this.#handedOff.clear();
 
     const config = this.#config;
@@ -748,10 +747,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   snapshot = ((options?: { records?: boolean }) => {
     const withRecords = options?.records === true;
 
-    const { fallbackLocale, loaders = [] } = this.#config ?? {};
+    const { loaders = [] } = this.#config ?? {};
 
-    // Both are held sanitized, the way the loaders key their data.
-    const locales = unique([this.#locale, fallbackLocale].filter((locale): locale is Config.Locale => !!locale));
+    // All are held sanitized, the way the loaders key their data.
+    const locales = this.#locale ? [this.#locale, ...this.#fallbacks(this.#locale)] : listedForAll(this.#config?.fallbackLocale);
 
     const omitted = new Map(locales.map((locale) => [locale, this.#unsnapshottable(locale, withRecords)]));
 
@@ -873,15 +872,45 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const config = this.#config;
     const translations = this.#translations;
     const fallbackLocale = config?.fallbackLocale;
+    const table = locale ? read<Translations.Input>(translations, locale) : undefined;
+    const fallbackTable = typeof fallbackLocale === 'object'
+      ? this.#fallbackTable(config, locale, key, table)
+      : fallbackLocale ? read<Translations.Input>(translations, fallbackLocale) : undefined;
 
-    return translate<ParserParams, ParserOutput>(
-      config,
-      locale,
-      key,
-      params,
-      locale ? read(translations, locale) : undefined,
-      fallbackLocale ? read(translations, fallbackLocale) : undefined,
-    );
+    return translate<ParserParams, ParserOutput>(config, locale, key, params, table, fallbackTable);
+  }
+
+  // The table of the first locale a map lists for `locale` that holds `key`,
+  // or else of the first it lists.
+  #fallbackTable(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale | undefined, key: string, table: Translations.Input | undefined): Translations.Input | undefined {
+    if (!locale || read(table, key) !== undefined) return undefined;
+
+    const translations = this.#translations;
+    const fallbacks = this.#fallbacksIn(config, locale);
+    const holder = fallbacks.find((member) => read(read<Translations.Input>(translations, member), key) !== undefined);
+
+    return fallbacks.length ? read<Translations.Input>(translations, holder ?? fallbacks[0]) : undefined;
+  }
+
+  // The last list read: a locale is visitor input, so one list is kept, not
+  // one per locale.
+  #fallbacksOf: { config: unknown; locale: Config.Locale; fallbacks: Config.Locale[] } | undefined;
+
+  #fallbacksIn(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale): Config.Locale[] {
+    const known = this.#fallbacksOf;
+
+    if (known && known.config === config && known.locale === locale) return known.fallbacks;
+
+    const fallbacks = fallbackLocalesOf(config?.fallbackLocale, locale);
+
+    this.#fallbacksOf = { config, locale, fallbacks };
+
+    return fallbacks;
+  }
+
+  /** The locales a key missing from `locale` is read in, in order. */
+  #fallbacks(locale: Config.Locale): Config.Locale[] {
+    return this.#fallbacksIn(this.#config, locale);
   }
 
   /**
@@ -1320,7 +1349,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // sanitized.
     if (defaultLocale) return defaultLocaleOf(defaultLocale, sanitized, all);
 
-    return fallbackLocale && all.includes(fallbackLocale) ? fallbackLocale : undefined;
+    return listedForAll(fallbackLocale).find((locale) => all.includes(locale));
   }
 
   /**
@@ -1411,7 +1440,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     }).map(([namespace]) => namespace);
   }
 
-  /** The loaders of `sanitizedLocale` and of the fallback locale, in `loaders` order. */
+  /** The loaders of `sanitizedLocale` and of its fallbacks, in `loaders` order. */
   #localeLoaders(sanitizedLocale: Config.Locale): Loader.Resolved[] {
     const config = this.#config;
 
@@ -1421,8 +1450,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     if (known) return known;
 
-    const { loaders = [], fallbackLocale } = config ?? {};
-    const selected = loaders.filter(({ locale }) => locale === sanitizedLocale || locale === fallbackLocale);
+    const { loaders = [] } = config ?? {};
+    const fallbacks = this.#fallbacks(sanitizedLocale);
+    const selected = loaders.filter(({ locale }) => locale === sanitizedLocale || fallbacks.includes(locale));
 
     this.#byLocale.loaders.set(sanitizedLocale, selected);
 
@@ -1430,7 +1460,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   }
 
   /**
-   * The loaders of `sanitizedLocale` (and the fallback locale) whose routes
+   * The loaders of `sanitizedLocale` (and its fallbacks) whose routes
    * match `route`, with the params the route yields for each.
    */
   #matchLoaders(sanitizedLocale: Config.Locale, route: string): LoadRequest[] {
@@ -1735,7 +1765,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // shared in-flight load cannot be invalidated by its own duplicates. A
     // warm trigger fills the tables and leaves their freshness to the next
     // activating one, and a call with a preload's token to that preload.
-    if (call && !preload) this.#invalidateExpired(locale, this.#config?.fallbackLocale);
+    if (call && !preload) this.#invalidateExpired(locale, ...this.#fallbacks(locale));
 
     const matching = namespace === undefined ? this.#matchLoaders(locale, route) : this.#matchNamespace(locale, namespace, route);
 
@@ -1989,7 +2019,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /**
    * The control flow a settled load rejects with: the first its locale's
-   * loaders threw, in `loaders` order, then the fallback locale's. What a
+   * loaders threw, in `loaders` order, then its fallbacks'. What a
    * severed loader threw predates the invalidation, and an activating load
    * counts control flow only while it serves the request the next trigger
    * loads — not once another locale or other params of that loader were asked

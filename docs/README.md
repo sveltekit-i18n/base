@@ -212,9 +212,9 @@ awaits a call, an event handler say, follows it itself (SvelteKit's
 [`locale`](#locale), the `initLocale` load the constructor starts and any call
 nobody awaits only log it. The load reports it once through the logger, at the
 `error` level, whether or not the call is awaited. When several loaders throw
-it, the first in `loaders` order wins — the requested locale's before the
-[`fallbackLocale`](#fallbacklocale)'s, whose loaders take part in the load of
-every locale.
+it, the first in `loaders` order wins — the requested locale's before those of
+its [`fallbackLocale`](#fallbacklocale), whose loaders take part in the load of
+every locale they are the fallback of.
 
 - **A call that fails is undone.** A call fails when a loader of its load
   throws control flow, whether the call rejects with it or a later call
@@ -1074,9 +1074,11 @@ before the hand-off can be applied (see the
 
 ### `fallbackLocale`
 
-**Type:** `string` (optional)
+**Type:** `string | { [locale: string]: string | string[] }` (optional)
 
-Fallback locale when translation is missing in current locale.
+Fallback locale when translation is missing in current locale. A locale is
+the fallback of every other locale. A map names the fallbacks per locale, in
+the order a missing key is read in.
 
 **Example:**
 
@@ -1101,14 +1103,46 @@ i18n.t('new.feature')  // → "New Feature" (from 'en')
 i18n.t('nonexistent')  // → "nonexistent"
 ```
 
+**A map:**
+
+```javascript
+const config = {
+  fallbackLocale: { sk: ['cs', 'en'], '*': 'en' },
+  loaders: [/* ... */],
+};
+```
+
+A key names the active locale, and its value that locale's fallbacks: one
+locale, or a list in the order a missing key is read in. The active locale
+reads its own key, then the key of the nearest range above it (`sk-SK` reads
+`sk`), then `'*'`, and has no fallback when none of them is there. The lists do
+not chain: `sk` above reads `cs`, then `en`, and never what the map lists
+under `cs`. A locale is no fallback of itself, so `en` above has none, and a
+key with an empty list (`sk: []`) leaves its locale without one, whatever
+`'*'` lists. A key finer than the active locale is not read: `en` never takes
+the list of `en-GB`.
+[`fallbackLocales()`](#fallbacklocaleslocale) returns the list of a locale.
+
+```javascript
+// Current locale: 'sk', fallbackLocale: { sk: ['cs', 'en'], '*': 'en' }
+i18n.t('greeting')     // → "Ahoj" (from 'sk')
+i18n.t('new.feature')  // → "Nová funkce" (missing in 'sk', from 'cs')
+i18n.t('beta.badge')   // → "Beta" (missing in 'sk' and 'cs', from 'en')
+```
+
+A load of a locale loads its whole list with it, so a key is never shown
+untranslated while a fallback that holds it is still on its way, and a locale
+no list names for the active one is not loaded.
+
 In a config without [`defaultLocale`](#defaultlocale), a request for a locale
 no loader and no [`translations`](#translations) serve activates
 `fallbackLocale` instead: `loadTranslations('de')` on a config serving
 only `en` and `cs`, with `fallbackLocale: 'en'`, makes [`locale`](#locale)
 `'en'`. Without a `fallbackLocale`, such a request changes nothing once the
-instance knows a locale (see [`setLocale()`](#setlocalelocale)).
+instance knows a locale (see [`setLocale()`](#setlocalelocale)). A map
+activates the first locale it lists under `'*'` that the config serves.
 
-**⚠️ Performance Impact:** Both current locale and fallback locale translations are loaded, doubling network/memory usage. Use only if necessary.
+**⚠️ Performance Impact:** The translations of the current locale and of each of its fallbacks are loaded, so a fallback doubles network/memory usage and a list of two triples it. Use only if necessary; a map keeps a fallback to the locales that need it.
 
 **Use Cases:**
 - Gradual translation rollout (new features in English, translate later)
@@ -1822,8 +1856,10 @@ serves — its loaders and `translations` — not against this list.
 The locales a key missing from `locale` is read in, in order and without
 `locale` itself, each as [`sanitizeLocales`](#sanitizelocales) spells it.
 Without an argument, those of the active locale. The list holds the config's
-[`fallbackLocale`](#fallbacklocale), and is empty when the config states none,
-when `locale` is it, and while no locale is active and none is given.
+[`fallbackLocale`](#fallbacklocale), or what its map lists for `locale`, and
+is empty when the config states none, when it lists none for `locale` or
+`locale` alone,
+and while no locale is active and none is given.
 `loadConfig()` changes it. An extension that reads the tables itself reads it
 to fall back as `t` and `l` do:
 
@@ -2061,8 +2097,8 @@ async function openEditor() {
 ```
 
 - It selects the loaders of that namespace **whatever their `routes` say** —
-  bypassing route matching is the point — for the locale and the
-  [`fallbackLocale`](#fallbacklocale). A loader whose routes capture [route
+  bypassing route matching is the point — for the locale and its
+  [fallbacks](#fallbacklocale). A loader whose routes capture [route
   params](#route-params) receives the params of the current route when its
   routes match it. Off its routes it has none to ask for, so whatever it
   delivered last serves, and only a loader that has not delivered yet is
@@ -2172,8 +2208,8 @@ i18n.addTranslations({
 (options?: { records?: boolean }) => Record<string, any> | Snapshot.Envelope
 ```
 
-Serializes what the instance currently holds for the **active locale** and the
-**`fallbackLocale`**, whichever routes loaded it — the server half of the
+Serializes what the instance currently holds for the **active locale** and its
+**[fallbacks](#fallbacklocale)**, whichever routes loaded it — the server half of the
 [SSR hand-off](#server-side-rendering). Two forms:
 
 - **`snapshot({ records: true })`** returns an envelope for
@@ -2210,7 +2246,7 @@ or for a plain hand-off the data of `snapshot()` with the server's
 
 What the payload leaves out:
 
-- **Other locales** — only the active locale and the fallback are serialized.
+- **Other locales** — only the active locale and its fallbacks are serialized.
 - **A namespace fed by several loaders when one of them can capture [route
   params](#route-params).** The client could not tell which part of the
   namespace each loader delivered, so the next params could not replace theirs.
@@ -2550,7 +2586,8 @@ candidate that matches, [`en-GB` falling back to `en`](#matchlocalerequested-ava
    config states it: the locale itself, or what a map lists under `'*'`, served
    as spelled;
    otherwise [`initLocale`](#initlocale);
-5. [`fallbackLocale`](#fallbacklocale), in a config without `defaultLocale`;
+5. [`fallbackLocale`](#fallbacklocale), or what its map lists under `'*'`, in
+   a config without `defaultLocale`;
 6. the first locale the config serves: the loaders' locales in the order the
    config lists them, then the keys of `translations`.
 
@@ -3597,8 +3634,8 @@ of a prerendered page's data file, which carries the build's tables, the
 browser reads the locale only. It loads what the next route needs itself.
 
 - **A static import** is in the bundle either way, so nothing is fetched for
-  it, prerendered or not. The snapshot carries it too, for the active and the
-  fallback locale: what the page shows travels in its HTML, and once more in
+  it, prerendered or not. The snapshot carries it too, for the active locale and
+  its fallbacks: what the page shows travels in its HTML, and once more in
   the bundle.
 - **An `import()` loader** runs at build time for a prerendered page, and the
   HTML carries what it delivered. A client navigation fetches the chunks the
@@ -4085,7 +4122,8 @@ loader's `locale`, [`initLocale`](#initlocale),
 [`fallbackLocale`](#fallbacklocale) and the keys of
 [`translations`](#translations). [`defaultLocale`](#defaultlocale) feeds none,
 neither the locales it selects nor the keys of its map: it selects only among
-the locales the loaders and `translations` serve.
+the locales the loaders and `translations` serve. A `fallbackLocale` map feeds
+none either.
 
 ```typescript
 const i18n = new I18n({
@@ -4400,6 +4438,7 @@ has to handle a function first.
 - A predicate in [`routes`](#routes-optional), given the bare route path.
 - [`Matcher`](#matcher), the type of a value that decides by a string, a `RegExp` or a predicate, which `Loader.Route` is built from.
 - [`defaultLocale`](#defaultlocale), the locale used when the requested one is served by nothing, the same with `/kit` and without it. It loads nothing. It takes a locale, or a map that selects per requested locale (`{ sk: 'cs', '*': 'en' }`). A config that states it selects by it alone: [`fallbackLocale`](#fallbacklocale) there only supplies missing translations, so a request for a locale nothing serves no longer activates `fallbackLocale`, and `/kit` tries neither it nor `initLocale`. A config without it behaves as it did.
+- [`fallbackLocale`](#fallbacklocale) takes a map that names the fallbacks per locale, one locale or an ordered list (`{ sk: ['cs', 'en'], '*': 'en' }`). A load then loads the active locale with its own list alone. `Config.FallbackLocale` is a locale or such a map now, so code that reads a config's `fallbackLocale` as a string has to tell the two apart, or read [`fallbackLocales()`](#fallbacklocaleslocale) instead.
 - [`fallbackLocales(locale?)`](#fallbacklocaleslocale) on the instance, the locales a key missing from a locale is read in, for code that reads the tables itself.
 - `Extension.Documents`, `Extension.DocumentsFactory` and `Extension.DocumentsContext`, the types of the [detector](#document-detection) a rich-text extension ships for a schema generator.
 

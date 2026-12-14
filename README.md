@@ -316,7 +316,13 @@ Fallback when translation is missing:
 fallbackLocale: 'en'
 ```
 
-**Note:** This loads translations for both current locale and fallback locale, which may impact performance.
+A map names the fallbacks per locale, one locale or a list in the order a missing key is read in; `'*'` holds those of every locale no key matches, and a key matches the locales it is a range of too (`sk` matches `sk-SK`):
+
+```javascript
+fallbackLocale: { sk: ['cs', 'en'], '*': 'en' }
+```
+
+**Note:** This loads the translations of the current locale and of each of its fallbacks, which may impact performance.
 
 ### `fallbackValue`
 
@@ -455,7 +461,7 @@ Load-triggering methods return the promise of the matching load — concurrent d
 - `setRoute(route, options?)` – update the current route; `{ preloaded }` takes a `preload()` token
 - `loadConfig(config)` – (re)configure the instance
 - `addTranslations(translations)` – seed synchronous translations; the loaders of their namespaces still run and merge into them
-- `snapshot(options?)` – serialize what the active locale (and the fallback) holds; `{ records: true }` returns the envelope `hydrate()` restores, with the loaders that delivered, the active locale and the route, and no argument returns the data alone, shaped like `config.translations`, for a plain `hydrate({ translations })`
+- `snapshot(options?)` – serialize what the active locale (and its fallbacks) holds; `{ records: true }` returns the envelope `hydrate()` restores, with the loaders that delivered, the active locale and the route, and no argument returns the data alone, shaped like `config.translations`, for a plain `hydrate({ translations })`
 - `hydrate(envelope?)` – restore a server's snapshot: its data, its load records (so those loaders do not run again — one with `cache: false` only for the locale and route it was rendered for, until a `preload()` runs or `invalidate()` covers it), its locale and its route; an envelope without records keeps the loaders of the namespaces its data names from running
 - `invalidate(locale?, namespace?)` – mark loaded translations stale (one locale or all, one namespace or all); loaders run again on the next load trigger, and a loader still in flight for what was invalidated settles with whatever it returns or throws discarded — an activating trigger fetches it again before it activates, unless another loader of its load threw SvelteKit's control flow
 - `destroy()` – detach a per-request or per-component instance: in-flight loads settle discarded, further load and mutation calls are ignored, reads keep working
@@ -517,7 +523,7 @@ const config: Config.T<Params> = {
 };
 ```
 
-Two more things are inferred from the config itself. [`schema`](#schema) types the keys and payloads of `t`/`l`, and every locale the config names — loader locales, `initLocale`, `fallbackLocale` and the keys of `translations` — completes the locale arguments and reads (`setLocale`, `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`, `fallbackLocales`, `locale`, `locales`):
+Two more things are inferred from the config itself. [`schema`](#schema) types the keys and payloads of `t`/`l`, and every locale the config names — loader locales, `initLocale`, a `fallbackLocale` that is a locale and the keys of `translations` — completes the locale arguments and reads (`setLocale`, `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`, `fallbackLocales`, `locale`, `locales`):
 
 ```typescript
 const i18n = new I18n({ parser: parser({ onReport: console.warn }), initLocale: 'en', fallbackLocale: 'de' });
