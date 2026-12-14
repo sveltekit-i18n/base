@@ -31,13 +31,21 @@ export const translate = <P extends Parser.Params = Parser.Params, O = Parser.Ou
   const fallbackLocale = config?.fallbackLocale;
   let text = read(table, key);
 
-  if (fallbackLocale && text === undefined) {
-    logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying its fallback.`);
-    text = read(fallbackTable, key);
+  if (text === undefined) {
+    if (typeof fallbackLocale === 'object') {
+      // A map: the caller read the locales it lists, and logged the miss.
+      text = read(fallbackTable, key);
+    } else if (fallbackLocale && fallbackLocale !== locale) {
+      logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying its fallback.`);
+      text = read(fallbackTable, key);
+
+      if (text === undefined) logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}'.`);
+    } else {
+      logger.debug(`No translation provided for '${key}' key in locale '${locale}'.`);
+    }
   }
 
   if (text === undefined) {
-    logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}'.`);
     if (hasOwn(config, 'fallbackValue')) {
       return config?.fallbackValue;
     }

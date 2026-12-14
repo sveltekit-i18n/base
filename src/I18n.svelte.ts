@@ -80,6 +80,12 @@ type Preload = { config: object | undefined; epoch: number; locale: Config.Local
  */
 type Fetch = { request: LoadRequest; route: string; outcome: Promise<Fetched> };
 
+/**
+ * The locales a key missing from `locale` is read in under `config`, and their
+ * names as a log line quotes them, once one has.
+ */
+type FallbackList = { config: unknown; locale: Config.Locale; fallbacks: Config.Locale[]; listed?: string };
+
 type InflightLoad = {
   key: string;
   /** The config it started under: a reconfiguration replaces its loaders. */
@@ -874,43 +880,54 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const fallbackLocale = config?.fallbackLocale;
     const table = locale ? read<Translations.Input>(translations, locale) : undefined;
     const fallbackTable = typeof fallbackLocale === 'object'
-      ? this.#fallbackTable(config, locale, key, table)
+      ? this.#fallbackTable(config, translations, locale, key, table)
       : fallbackLocale ? read<Translations.Input>(translations, fallbackLocale) : undefined;
 
     return translate<ParserParams, ParserOutput>(config, locale, key, params, table, fallbackTable);
   }
 
   // The table of the first locale a map lists for `locale` that holds `key`,
-  // or else of the first it lists.
-  #fallbackTable(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale | undefined, key: string, table: Translations.Input | undefined): Translations.Input | undefined {
-    if (!locale || read(table, key) !== undefined) return undefined;
+  // or else of the first it lists. A miss is logged here, where the list is,
+  // and not again by `translate`.
+  #fallbackTable(config: HeldConfig<ParserParams, ParserOutput> | undefined, translations: Translations.Input, locale: Config.Locale | undefined, key: string, table: Translations.Input | undefined): Translations.Input | undefined {
+    if (!locale || !key || read(table, key) !== undefined) return undefined;
 
-    const translations = this.#translations;
-    const fallbacks = this.#fallbacksIn(config, locale);
+    const known = this.#fallbacksIn(config, locale);
+    const { fallbacks } = known;
+
+    if (!fallbacks.length) {
+      logger.debug(`No translation provided for '${key}' key in locale '${locale}'.`);
+
+      return undefined;
+    }
+
+    // Quoted on the first line that names the list, and kept with it.
+    const listed = known.listed ??= `'${fallbacks.join('\', \'')}'`;
+
+    logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying ${listed}.`);
+
     const holder = fallbacks.find((member) => read(read<Translations.Input>(translations, member), key) !== undefined);
 
-    return fallbacks.length ? read<Translations.Input>(translations, holder ?? fallbacks[0]) : undefined;
+    if (holder === undefined) logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}': ${listed}.`);
+
+    return read<Translations.Input>(translations, holder ?? fallbacks[0]);
   }
 
-  // The last list read: a locale is visitor input, so one list is kept, not
-  // one per locale.
-  #fallbacksOf: { config: unknown; locale: Config.Locale; fallbacks: Config.Locale[] } | undefined;
+  // The last list read, and its names once a log line quoted them: a locale
+  // is visitor input, so one list is kept, not one per locale.
+  #fallbacksOf: FallbackList | undefined;
 
-  #fallbacksIn(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale): Config.Locale[] {
+  #fallbacksIn(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale): FallbackList {
     const known = this.#fallbacksOf;
 
-    if (known && known.config === config && known.locale === locale) return known.fallbacks;
+    if (known && known.config === config && known.locale === locale) return known;
 
-    const fallbacks = fallbackLocalesOf(config?.fallbackLocale, locale);
-
-    this.#fallbacksOf = { config, locale, fallbacks };
-
-    return fallbacks;
+    return this.#fallbacksOf = { config, locale, fallbacks: fallbackLocalesOf(config?.fallbackLocale, locale) };
   }
 
   /** The locales a key missing from `locale` is read in, in order. */
   #fallbacks(locale: Config.Locale): Config.Locale[] {
-    return this.#fallbacksIn(this.#config, locale);
+    return this.#fallbacksIn(this.#config, locale).fallbacks;
   }
 
   /**
