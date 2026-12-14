@@ -6,7 +6,8 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, matchRequest, oneLeadingSlash, paramsSignature, quietlySanitized, readRequest, refusesLocale, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import type { LocaleRequest } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, matchRequest, oneLeadingSlash, paramsSignature, quietlySanitized, readRequest, refusedBy, refusesLocale, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -204,29 +205,37 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
   // What a visitor's request selects: the locale it names among those served,
   // or the one `defaultLocale` selects for it, whichever the request prefers.
-  // A key selects the first locale it lists that the request does not refuse.
-  const requested = (request: string | readonly string[] | null | undefined, available: readonly string[]): string | undefined => {
+  // A key selects the first locale it lists that the request does not refuse,
+  // nor `admits` keeps out; so does `*`.
+  const requested = (asked: LocaleRequest, available: readonly string[], admits: (locale: string) => boolean): string | undefined => {
     const named = keys.filter((key) => !available.includes(key));
 
-    if (!named.length) return matchLocale(request, available);
+    if (!named.length) return matchRequest(asked, available, admits);
 
-    const asked = readRequest(request);
+    const first = matchRequest(asked, [...available, ...named]);
 
-    if (!asked.refusals.length) {
-      const match = matchRequest(asked, [...available, ...named]);
+    // Leaving candidates out never makes a request select one.
+    if (first === undefined) return undefined;
 
-      return match === undefined || available.includes(match) ? match : selection[match][0];
+    const known = new Map<string, boolean>();
+    const stands = (locale: string): boolean => {
+      const standing = known.get(locale) ?? (!(asked.refusals.length && refusesLocale(asked, locale)) && admits(locale));
+
+      known.set(locale, standing);
+
+      return standing;
+    };
+    // Leaving out a key or what `*` reaches changes nothing the request
+    // selected by another range, so its first answer stands when it holds.
+    if (available.includes(first)) {
+      if (!asked.preferred.some(({ range }) => range === '*') || admits(first)) return first;
+    } else {
+      const listed = selection[first].find(stands);
+
+      if (listed !== undefined) return listed;
     }
 
-    const refused = new Map<string, boolean>();
-    const stands = (locale: string): boolean => {
-      const known = refused.get(locale) ?? refusesLocale(asked, locale);
-
-      refused.set(locale, known);
-
-      return !known;
-    };
-    const match = matchRequest(asked, [...available, ...named.filter((key) => selection[key].some(stands))]);
+    const match = matchRequest(asked, [...available, ...named.filter((key) => selection[key].some(stands))], admits);
 
     return match === undefined || available.includes(match) ? match : selection[match].find(stands);
   };
@@ -247,21 +256,55 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
     if (pageLocale !== undefined) return { locale: pageLocale, preferred: !hosted || read === translation().canonical(event.url.pathname).locale };
 
-    const asked = visitorSanitized(preferred(event));
+    // A locale the visitor refused (`q=0`) in one source keeps the other
+    // source's `*` and keys from it, but not a range the other names.
+    // The header is read once a step needs it: what `preferredLocale` names
+    // need not wait on it.
+    const visitor = readRequest(visitorSanitized(preferred(event)));
+    let parsedHeader: LocaleRequest | undefined;
+    const header = (): LocaleRequest => (parsedHeader ??= readRequest(ranges));
+    const refusing = (request: () => LocaleRequest): ((locale: string) => boolean) => {
+      const known = new Map<string, boolean>();
+
+      return (locale) => {
+        const admitted = known.get(locale) ?? !(request().refusals.length && refusesLocale(request(), locale));
+
+        known.set(locale, admitted);
+
+        return admitted;
+      };
+    };
     // A host `domains` lists reads no key.
-    const chosen = hosted ? matchLocale(asked, available) : requested(asked, available);
+    const select = (request: LocaleRequest, other: () => LocaleRequest): string | undefined => {
+      if (!request.preferred.length) return undefined;
+
+      const admits = refusing(other);
+
+      return hosted ? matchRequest(request, available, admits) : requested(request, available, admits);
+    };
+    const chosen = select(visitor, header);
 
     if (chosen !== undefined) return { locale: chosen, preferred: true };
+
+    const sent = select(header(), () => visitor);
+
+    if (sent !== undefined) return { locale: sent, preferred: false };
+
+    // A default passes over a locale the visitor refused while another one
+    // stands: no range of positive weight selected a locale, so none
+    // overrides a refusal.
+    const refusals = [...visitor.refusals, ...header().refusals];
+    const standing = refusals.length ? available.filter((locale) => !refusedBy(refusals, locale)) : available;
+    const pool = standing.length ? standing : available;
 
     return {
       // Last, the host's first locale, or the first locale served: a config
       // that serves one never renders a page without a locale.
       locale: (hosted
-        ? matchLocale(ranges, available)
-        : requested(ranges, available)
-          ?? defaults.reduce<string | undefined>((found, candidate) => found ?? matchLocale(candidate, available), undefined)
-          ?? selection[DEFAULT_OF_ALL]?.[0])
-        ?? available[0],
+        ? undefined
+        : defaults.reduce<string | undefined>((found, candidate) => found ?? matchLocale(candidate, pool), undefined)
+          ?? selection[DEFAULT_OF_ALL]?.find((locale) => pool.includes(locale)))
+        ?? pool[0],
       preferred: false,
     };
   };

@@ -296,7 +296,7 @@ A map selects per requested locale, `'*'` standing for every locale it does not 
 defaultLocale: { sk: 'cs', '*': 'en' }
 ```
 
-With `defineI18n()`, a key takes its place in the visitor's own order of preference: one they prefer over a locale served selects before it, and so does one that spells a range which a locale served matches only by range (`pt` beside a served `pt-PT`). A key selects the first locale served it lists that the visitor did not refuse (`q=0`).
+With `defineI18n()`, a key takes its place in the visitor's own order of preference: one they prefer over a locale served selects before it, and so does one that spells a range which a locale served matches only by range (`pt` beside a served `pt-PT`). A key selects the first locale served it lists that the visitor did not refuse (`q=0`), and so does every default, `'*'` included, while the visitor did not refuse every locale the page negotiates against (on a host `domains` lists, its own).
 
 ### `initLocale`
 

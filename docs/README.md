@@ -1022,8 +1022,9 @@ visitor's own order of preference decides between a locale served and one a
 key selects: with `en` and `cs` served, `sk, en;q=0.5` gets `cs` and
 `en, sk;q=0.5` gets `en`. There, a key selects the first locale served it lists that the visitor did
 not refuse (`q=0`), and none when they refused each: with `sk: 'cs'`,
-`sk, cs;q=0, en;q=0.5` gets `en`. The `'*'` entry reads no header. A map
-without
+`sk, cs;q=0, en;q=0.5` gets `en`. The `'*'` entry gives the first locale
+served it lists that the visitor did not refuse, as [every default
+does](#which-locale). A map without
 `'*'` selects nothing for a locale it does not name. On a host
 [`domains`](#domains) lists, the host's first locale stands in for
 `defaultLocale`, map or not.
@@ -2619,14 +2620,23 @@ no `defaultLocale` map, and falls back to the host's first locale in place of
 `defaultLocale`, `initLocale` and `fallbackLocale` are
 [sanitized](#sanitizelocales) as the config's locales are, and so is what `preferredLocale` returns when
 `sanitizeLocales` is a function; header ranges are matched as sent, apart from
-case. The defaults (4–6) do not read the header, so a range the visitor
-refused (`q=0`) does not keep one of them out. A config that serves at least
-one locale therefore always settles on one; only a config that serves none
+case. The defaults (4–6), and the host's first locale in their place, pass
+over a locale the visitor refused (`q=0`), in the header or in what
+`preferredLocale` returns, while they did not refuse every locale the pass
+negotiates against: with `en` and `cs` served and `defaultLocale: 'cs'`,
+`fr, cs;q=0` gets `en`. A locale refused in one of the two keeps the other's
+`*` and its `defaultLocale` keys from it in steps 2 and 3, while a range the
+other names still selects it: with `preferredLocale` answering `cs`, a header
+of `cs;q=0` still gets `cs`, and with it answering `cs;q=0`, a header of `*`
+gets another locale. A visitor who refused them all gets the default a
+visitor who refused none does, so a config that serves at least
+one locale always settles on one; only a config that serves none
 renders the page with no active locale. Set `defaultLocale` to choose the locale
 a visitor gets when nothing they prefer is served, rather than leaving it to
 the order of the loaders — whose first locale is taken whatever routes its
 loaders cover. A `*` range in the header is a preference of its own: it takes
-the first locale served before `defaultLocale` is tried.
+the first locale served that no refusal keeps it from, before `defaultLocale`
+is tried.
 `initLocale` is a candidate here, not a load: the instances `/kit` builds leave
 it out, since the negotiated locale is loaded instead.
 
@@ -2634,7 +2644,7 @@ it out, since the negotiated locale is loaded instead.
 a server `load`, in the universal one, whose event has no `cookies` (hence
 `cookies?.`). It runs on every navigation and every preload, so it must only
 read the event. A value it returns that neither a configured locale nor a key
-of a [`defaultLocale`](#defaultlocale) map matches is skipped, and one that throws is logged once and skipped. With a server `load`,
+of a [`defaultLocale`](#defaultlocale) map matches is skipped, though a locale it refuses (`q=0`) keeps the header's `*`, its keys and the defaults from that locale; one that throws is logged once and skipped. With a server `load`,
 it runs in the browser only on a root error page SvelteKit renders without the
 server's data, such as an unknown URL a static host answers with its fallback
 page, and there too the event has no `cookies`. A navigation to a prerendered
@@ -4500,6 +4510,17 @@ has to handle a function first.
 fallback.` and `in the fallback of 'cs'.`, where 3.4 logged `Trying fallback
 'en'` and `in fallback 'en'.`. With a map they name the locales it lists. A
 custom logger that matches on the text has to follow.
+
+**A default respects a refusal.** With `/kit`, `defaultLocale`, `initLocale`,
+`fallbackLocale` and the first locale served, and on a host
+[`domains`](#domains) lists the host's first locale, are passed over for a
+visitor who refused them (`Accept-Language: en;q=0`, or the same in what
+`preferredLocale` returns) while the pass negotiates against a locale they did
+not refuse: 3.4 answered with the default whatever the visitor refused. A
+refusal in one of the two also keeps the other's `*` and its `defaultLocale`
+keys from the locale: with `en` and `cs` served, `preferredLocale` answering
+`en;q=0` beside a header of `*` gets `cs`, where 3.4 answered `en`. See
+[Which locale](#which-locale).
 
 ### New
 
