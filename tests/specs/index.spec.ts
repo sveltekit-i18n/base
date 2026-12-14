@@ -657,6 +657,96 @@ describe('i18n instance', () => {
     expect(instance.fallbackLocales('DE')).toEqual(['en']);
     expect(['a', 'b', 'c'].map((key) => instance.t(`common.${key}`))).toEqual(['sk a', 'cs b', 'en c']);
   });
+  it('names the fallbacks of a `fallbackLocale` map in the debug lines of a missing key, and no fallback where there is none', async () => {
+    const lines: string[] = [];
+    const debug = { level: 'debug' as const, logger: { debug: (message: string) => { lines.push(message); } } as any };
+    const tables: Record<string, Record<string, string>> = { sk: { a: 'sk a' }, cs: { a: 'cs a', b: 'cs b' }, en: { a: 'en a', b: 'en b', c: 'en c' } };
+    const loaders = Object.keys(tables).map((locale) => ({ namespace: 'common', locale, loader: async () => tables[locale] }));
+    const missed = (fn: () => unknown) => {
+      lines.length = 0;
+      fn();
+
+      return [...lines];
+    };
+    const instance = new i18n({ loaders, parser: valueParser, log: debug, fallbackLocale: { sk: ['cs', 'en'], cs: [] } });
+
+    await instance.loadTranslations('sk', '');
+
+    expect(missed(() => instance.t('common.a'))).toEqual([]);
+    expect(missed(() => instance.t('common.c'))).toEqual([
+      '[i18n]: No translation provided for \'common.c\' key in locale \'sk\'. Trying \'cs\', \'en\'.',
+    ]);
+    expect(missed(() => instance.t('common.d'))).toEqual([
+      '[i18n]: No translation provided for \'common.d\' key in locale \'sk\'. Trying \'cs\', \'en\'.',
+      '[i18n]: No translation provided for \'common.d\' key in the fallback of \'sk\': \'cs\', \'en\'.',
+    ]);
+    expect(missed(() => instance.l('cs', 'common.c'))).toEqual([
+      '[i18n]: No translation provided for \'common.c\' key in locale \'cs\'.',
+    ]);
+
+    // A string keeps its wording, but for its own locale, which has no fallback.
+    const string = new i18n({ loaders, parser: valueParser, log: debug, fallbackLocale: 'en' });
+
+    await string.loadTranslations('sk', '');
+
+    expect(missed(() => string.t('common.d'))).toEqual([
+      '[i18n]: No translation provided for \'common.d\' key in locale \'sk\'. Trying its fallback.',
+      '[i18n]: No translation provided for \'common.d\' key in the fallback of \'sk\'.',
+    ]);
+    expect(missed(() => string.l('en', 'common.d'))).toEqual([
+      '[i18n]: No translation provided for \'common.d\' key in locale \'en\'.',
+    ]);
+
+    const none = new i18n({ loaders, parser: valueParser, log: debug });
+
+    await none.loadTranslations('sk', '');
+
+    expect(missed(() => none.t('common.d'))).toEqual([
+      '[i18n]: No translation provided for \'common.d\' key in locale \'sk\'.',
+    ]);
+  });
+  it('logs only the warning of an empty key under a `fallbackLocale` map', async () => {
+    const lines: string[] = [];
+    const push = (message: string) => { lines.push(message); };
+    const log = { level: 'debug' as const, logger: { debug: push, warn: push } as any };
+    const instance = new i18n({ loaders: [{ namespace: 'common', locale: 'sk', loader: async () => ({ a: 'sk a' }) }], parser: valueParser, log, fallbackLocale: { sk: ['cs', 'en'] } });
+
+    await instance.loadTranslations('sk', '');
+    lines.length = 0;
+
+    expect(instance.t('')).toBe('');
+    expect(lines).toEqual(['[i18n]: No translation key provided (\'sk\' locale). Skipping translation...']);
+  });
+  it('names the fallbacks of a `fallbackLocale` map in the debug lines of a miss under `fallbackValue` and without a parser', async () => {
+    const lines: string[] = [];
+    const push = (message: string) => { lines.push(message); };
+    const log = { level: 'debug' as const, logger: { debug: push, warn: push } as any };
+    const loaders = [
+      { namespace: 'common', locale: 'sk', loader: async () => ({ a: 'sk a' }) },
+      { namespace: 'common', locale: 'en', loader: async () => ({ b: 'en b' }) },
+    ];
+    const valued = new i18n({ loaders, parser: valueParser, log, fallbackLocale: { sk: ['cs', 'en'] }, fallbackValue: 'none' });
+
+    await valued.loadTranslations('sk', '');
+    lines.length = 0;
+
+    expect(valued.t('common.c')).toBe('none');
+    expect(lines).toEqual([
+      '[i18n]: No translation provided for \'common.c\' key in locale \'sk\'. Trying \'cs\', \'en\'.',
+      '[i18n]: No translation provided for \'common.c\' key in the fallback of \'sk\': \'cs\', \'en\'.',
+    ]);
+
+    const raw = new i18n({ loaders, parser: undefined as any, log, fallbackLocale: { sk: ['cs', 'en'] } });
+
+    await raw.loadTranslations('sk', '');
+    lines.length = 0;
+
+    expect(raw.t('common.b')).toBe('en b');
+    expect(lines).toEqual([
+      '[i18n]: No translation provided for \'common.b\' key in locale \'sk\'. Trying \'cs\', \'en\'.',
+      '[i18n]: No parser configured. Returning raw value for \'common.b\' key.',
+    ]);
+  });
   it('`fallbackLocale` is used instead of an unknown locale', async () => {
     const fallbackLocale = resolved.find(({ locale }) => locale.toLowerCase() !== initLocale.toLowerCase())?.locale;
 
