@@ -1,0 +1,239 @@
+name: Matrix
+
+# The test matrix of every repository of the family, described once. A
+# repository calls it from its own `tests.yml`, once per package, with the
+# commands that package runs; the legs are this file's:
+#
+# - Suite: the package's suite on the lockfile's TypeScript, on Ubuntu on
+#   every maintained Node line, on Bun and Deno where the package names a
+#   command for them, and on one combination each of macOS (Node 24) and
+#   Windows (Node 26, then TypeScript 7's command), so every Node line, OS,
+#   TypeScript and runtime appears at least once without multiplying them.
+# - TypeScript: on Ubuntu, each TypeScript major the package names a command
+#   for, installed over the lockfile's after a build with the lockfile's own.
+# - Lint.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: 'The package directory'
+        type: string
+        default: '.'
+      package-manager:
+        description: '`npm` (installs with `npm ci`) or `pnpm` (a pnpm workspace: sets up pnpm 10, installs with `pnpm install`)'
+        type: string
+        default: npm
+      setup:
+        description: 'A command run after the install, before the suite'
+        type: string
+        default: ''
+      build:
+        description: 'The build, on the lockfile TypeScript'
+        type: string
+        default: npm run build
+      test:
+        description: 'The suite, on Node and the lockfile TypeScript'
+        type: string
+        default: npm test
+      lint:
+        description: 'The lint, which must not fix in place'
+        type: string
+        default: npx eslint .
+      typescript-6:
+        description: 'What runs on TypeScript 6, after a build; none skips the leg'
+        type: string
+        default: ''
+      typescript-7:
+        description: 'What runs on TypeScript 7 (no compiler API, only `tsc`), after a build; none skips the leg'
+        type: string
+        default: ''
+      bun:
+        description: 'The suite on Bun, after a build; none skips the leg'
+        type: string
+        default: ''
+      deno:
+        description: 'The suite on Deno, after a build; none skips the leg'
+        type: string
+        default: ''
+      platforms:
+        description: 'Whether the macOS and Windows legs run'
+        type: boolean
+        default: true
+      timeout-minutes:
+        description: 'The timeout of each job'
+        type: number
+        default: 360
+
+permissions:
+  contents: read
+
+jobs:
+  Suite:
+    runs-on: ${{ matrix.leg == 'macOS' && 'macos-latest' || matrix.leg == 'Windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      # A cancelled leg, as a busy macOS runner pool leaves one, must not
+      # cancel the rest.
+      fail-fast: false
+      matrix:
+        # The maintained LTS lines (engines declares >=22), the alternative
+        # runtimes and the two other platforms. A leg excluded by an empty
+        # value is no leg: an exclude that matches nothing excludes nothing.
+        leg: [Node 22, Node 24, Node 26, Bun, Deno, macOS, Windows]
+        exclude:
+          - leg: ${{ inputs.bun == '' && 'Bun' || '' }}
+          - leg: ${{ inputs.deno == '' && 'Deno' || '' }}
+          - leg: ${{ !inputs.platforms && 'macOS' || '' }}
+          - leg: ${{ !inputs.platforms && 'Windows' || '' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      RUNTIME: ${{ (matrix.leg == 'Bun' || matrix.leg == 'Deno') && matrix.leg || '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ (matrix.leg == 'Node 24' || matrix.leg == 'macOS') && 24 || (matrix.leg == 'Node 26' || matrix.leg == 'Windows') && 26 || 22 }}
+          cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
+
+      # `latest`, not the floor `engines` declares: Vitest needs a newer Bun
+      # than the packages themselves do.
+      - name: Setup Bun
+        if: matrix.leg == 'Bun'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Deno
+        if: matrix.leg == 'Deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      # Dependencies install through the package manager on every leg: the
+      # alternative runtimes run the suite, they do not manage the tree.
+      - name: Install dependencies
+        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm install' || 'npm ci' }}
+
+      - name: Setup
+        if: inputs.setup != ''
+        run: ${{ inputs.setup }}
+
+      - name: Test
+        if: env.RUNTIME == ''
+        run: ${{ inputs.test }}
+
+      - name: Build
+        if: env.RUNTIME != '' || (matrix.leg == 'Windows' && inputs.typescript-7 != '')
+        run: ${{ inputs.build }}
+
+      - name: Test on ${{ env.RUNTIME }}
+        if: env.RUNTIME != ''
+        run: ${{ matrix.leg == 'Bun' && inputs.bun || inputs.deno }}
+
+      - name: Install TypeScript 7
+        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
+        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm add -D -w typescript@^7' || 'npm install --no-save typescript@^7' }}
+
+      - name: Name the TypeScript
+        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
+        run: node -p "require('./node_modules/typescript/package.json').version"
+
+      - name: Test on TypeScript 7
+        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
+        run: ${{ inputs.typescript-7 }}
+
+  # The TypeScript an app compiles the shipped declarations with: SvelteKit 3
+  # asks for ^6.0.0 || ^7.1.0, while the lockfile holds what the tools need.
+  # The build runs on the lockfile's: TypeScript 7 ships no compiler API, so
+  # its command runs only what calls the `tsc` binary.
+  TypeScript:
+    if: inputs.typescript-6 != '' || inputs.typescript-7 != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript: ['6', '7']
+        exclude:
+          - typescript: ${{ inputs.typescript-6 == '' && '6' || '' }}
+          - typescript: ${{ inputs.typescript-7 == '' && '7' || '' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
+
+      - name: Install dependencies
+        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm install' || 'npm ci' }}
+
+      - name: Build
+        run: ${{ inputs.build }}
+
+      # `pnpm add` edits the manifest and the lockfile of this checkout alone.
+      - name: Install TypeScript ${{ matrix.typescript }}
+        run: ${{ inputs.package-manager == 'pnpm' && format('pnpm add -D -w typescript@^{0}', matrix.typescript) || format('npm install --no-save typescript@^{0}', matrix.typescript) }}
+
+      - name: Name the TypeScript
+        run: node -p "require('./node_modules/typescript/package.json').version"
+
+      - name: Test
+        run: ${{ matrix.typescript == '6' && inputs.typescript-6 || inputs.typescript-7 }}
+
+  Lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
+
+      - name: Install dependencies
+        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm install' || 'npm ci' }}
+
+      - name: Lint
+        run: ${{ inputs.lint }}
