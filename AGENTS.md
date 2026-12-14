@@ -186,7 +186,7 @@ repositories:
   `HttpError` of 500 or more (what a remote `query` throws on the client
   whenever the server failed with an `Error`) fails soft. Once every loader of the load has
   settled, control flow rejects the load with the thrown value — the requested
-  locale's before the fallback locale's, each in `loaders` order. The locale
+  locale's before its fallbacks', each in `loaders` order. The locale
   does not advance, and the ACTIVATING calls that share the load fail — as do
   those of a load whose control flow a later call replaced. Every activating
   call records what it replaced (the requested locale, the route and their
@@ -392,7 +392,8 @@ repositories:
   shipped here.
 - **Locales ride a fourth class type parameter**
   (`I18n<ParserParams, ParserOutput, TranslationSchema, LocaleUnion>`), not an
-  intersection. The loader locales, `initLocale`, `fallbackLocale` and
+  intersection. The loader locales, `initLocale`, a `fallbackLocale` that is
+  a locale (a map feeds nothing) and
   `translations` keys a config spells (`defaultLocale` feeds nothing) narrow
   the inputs (`setLocale`,
   `loadTranslations`, `loadNamespace`, `preload`, `invalidate`, `l`,

@@ -6,7 +6,7 @@ import { serverHalf } from '#kit-server';
 import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
-import { configLocales, DEFAULT_OF_ALL, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeParams, sanitizeDefaultLocale, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, matchLocale, oneLeadingSlash, paramsSignature, quietlySanitized, read, resolveLoaders, routedPathname, routeParams, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -87,7 +87,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   // and `fallbackLocale`, each spelled as the config's locales are and so
   // sanitized alike.
   let defaults: Array<string | undefined> = [];
-  let fallback: string | undefined;
+  let fallback: Config.FallbackLocale;
   // What `defaultLocale` selects for each locale it names and, under `'*'`,
   // for every other: the first locale served of those it lists.
   let selection: Record<string, string> = {};
@@ -110,7 +110,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
       configured = { locales: [], handOver: false, loaders: [] };
     }
 
-    const stated = sanitizeDefaultLocale(config.defaultLocale, sanitize);
+    const stated = sanitizeSelection(config.defaultLocale, sanitize);
 
     selection = Object.fromEntries(Object.entries(typeof stated === 'string' ? { [DEFAULT_OF_ALL]: stated } : stated ?? {}).flatMap(([key, listed]) => {
       // As spelled, which is how the core reads it.
@@ -119,9 +119,9 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
       return locale === undefined ? [] : [[key, locale]];
     }));
     keys = Object.keys(selection).filter((key) => key !== DEFAULT_OF_ALL);
-    fallback = sanitized(config.fallbackLocale);
+    fallback = sanitizeSelection(config.fallbackLocale, sanitize, true);
     // A config that states `defaultLocale` selects by it alone.
-    defaults = stated ? [] : [sanitized(config.initLocale), fallback];
+    defaults = stated ? [] : [sanitized(config.initLocale), ...listedForAll(fallback)];
 
     return configured;
   };
@@ -290,8 +290,10 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   // `undefined` when none of them has `cache: false`, so the commit runs
   // nothing again, or one of them has no id, whose record no snapshot shows.
   const records = (locale: string, route: string): Snapshot.LoadRecord[] | undefined => {
-    const selected = resolved().loaders.flatMap((loader) => {
-      const params = loader.locale === locale || loader.locale === fallback ? routeParams(loader.routes, route) : undefined;
+    const { loaders } = resolved();
+    const fallbacks = fallbackLocalesOf(fallback, locale);
+    const selected = loaders.flatMap((loader) => {
+      const params = loader.locale === locale || fallbacks.includes(loader.locale) ? routeParams(loader.routes, route) : undefined;
 
       return params ? [{ id: loader.id, signature: paramsSignature(params), cache: loader.cache }] : [];
     });

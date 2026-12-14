@@ -32,12 +32,12 @@ export const translate = <P extends Parser.Params = Parser.Params, O = Parser.Ou
   let text = read(table, key);
 
   if (fallbackLocale && text === undefined) {
-    logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying fallback '${fallbackLocale}'`);
+    logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying its fallback.`);
     text = read(fallbackTable, key);
   }
 
   if (text === undefined) {
-    logger.debug(`No translation provided for '${key}' key in fallback '${fallbackLocale}'.`);
+    logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}'.`);
     if (hasOwn(config, 'fallbackValue')) {
       return config?.fallbackValue;
     }
@@ -96,7 +96,7 @@ const rememberSanitizedLocale = (locale: string, sanitized: SanitizedLocale) => 
 
 type Sanitizer = (...locales: any[]) => Config.Locale[];
 
-/** The key of a `defaultLocale` map that stands for every locale it does not name. */
+/** The key of a `defaultLocale` or `fallbackLocale` map that stands for every locale it does not name. */
 export const DEFAULT_OF_ALL = '*';
 
 const mapLocales = (transform: (locale: any) => Config.Locale): Sanitizer => (...locales) => {
@@ -164,19 +164,42 @@ export const sanitizerFactory = (sanitize: Config.SanitizeLocales = true): Sanit
   return sanitizeLocales;
 };
 
-// `config.defaultLocale` spelled as every other locale is: a map keeps its
-// `'*'` key, and loses a key no locale is left under.
-export const sanitizeDefaultLocale = (input: Config.DefaultLocale, sanitize: Sanitizer): Config.DefaultLocale => {
+// `config.defaultLocale` or `config.fallbackLocale` spelled as every other
+// locale is: a map keeps its `'*'` key, and loses a key no locale is left
+// under unless `empty` keeps it, for a map where such a key says something.
+export const sanitizeSelection = (input: Config.DefaultLocale, sanitize: Sanitizer, empty = false): Config.DefaultLocale => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return sanitize(input)[0];
 
   const entries = Object.entries(input).flatMap(([key, locales]): Array<[string, Config.Locale[]]> => {
     const [sanitizedKey] = key === DEFAULT_OF_ALL ? [key] : sanitize(key);
-    const sanitized = sanitize(...[locales].flat());
 
-    return sanitizedKey && sanitized.length ? [[sanitizedKey, sanitized]] : [];
+    return sanitizedKey ? [[sanitizedKey, sanitize(...[locales].flat())]] : [];
   });
+  const stated = entries.some(([, locales]) => locales.length);
 
-  return entries.length ? Object.fromEntries(entries) : undefined;
+  return stated ? Object.fromEntries(empty ? entries : entries.filter(([, locales]) => locales.length)) : undefined;
+};
+
+type Selection = Exclude<Config.DefaultLocale, string | undefined>;
+
+const selectionOf = (stated: Config.DefaultLocale): Selection => (typeof stated === 'string' ? { [DEFAULT_OF_ALL]: stated } : stated ?? {});
+
+const listed = (selection: Selection, key: string | undefined): readonly Config.Locale[] => (
+  key === undefined ? [] : [read<Config.Locale | readonly Config.Locale[]>(selection, key) ?? []].flat()
+);
+
+// The key that matches `locale` as a range among those that stand: the key
+// of the locale or of one it is finer than and, where `finer` says so, else
+// a key finer than it, as `matchLocale` reads one range, its cap included,
+// without the header parser it would bring into every bundle of the core.
+const rangedKey = (selection: Selection, locale: Config.Locale, finer = false, stands: (key: string) => boolean = () => true): string | undefined => {
+  if (locale.length > MAX_RANGE_LENGTH) return undefined;
+
+  const named = Object.keys(selection).filter((key) => key !== DEFAULT_OF_ALL && stands(key)).map((key) => ({ key, folded: key.toLowerCase() }));
+  const range = locale.toLowerCase();
+
+  return prefixes(range).reduce<string | undefined>((match, prefix) => match ?? named.find(({ folded }) => folded === prefix)?.key, undefined)
+    ?? (finer ? named.find(({ folded }) => folded.startsWith(`${range}-`))?.key : undefined);
 };
 
 /**
@@ -191,27 +214,33 @@ export const defaultLocaleOf = (
   requested: readonly Config.Locale[],
   served: readonly Config.Locale[],
 ): Config.Locale | undefined => {
-  const selection = typeof defaultLocale === 'string' ? { [DEFAULT_OF_ALL]: defaultLocale } : defaultLocale;
+  const selection = selectionOf(defaultLocale);
 
   // A key none of whose locales is served stands for nothing, so another
   // one is read in its place.
-  const named = Object.entries(selection ?? {})
-    .filter(([key, listed]) => key !== DEFAULT_OF_ALL && [listed].flat().some((locale) => served.includes(locale)))
-    .map(([key]) => ({ key, folded: key.toLowerCase() }));
+  const stands = (key: string) => listed(selection, key).some((locale) => served.includes(locale));
 
-  // As `matchLocale` reads one range, its cap included, without the header
-  // parser it would bring into every bundle of the core.
-  const ranged = requested.filter((locale) => locale.length <= MAX_RANGE_LENGTH).flatMap((locale) => {
-    const range = locale.toLowerCase();
-
-    return prefixes(range).reduce<string | undefined>((match, prefix) => match ?? named.find(({ folded }) => folded === prefix)?.key, undefined)
-      ?? named.find(({ folded }) => folded.startsWith(`${range}-`))?.key
-      ?? [];
-  });
-
-  return [...requested, ...ranged, DEFAULT_OF_ALL]
-    .flatMap((key) => read<Config.Locale | readonly Config.Locale[]>(selection, key) ?? [])
+  return [...requested, ...requested.map((locale) => rangedKey(selection, locale, true, stands)), DEFAULT_OF_ALL]
+    .flatMap((key) => listed(selection, key))
     .find((locale) => served.includes(locale));
+};
+
+/** What a `defaultLocale` or a `fallbackLocale` lists for every locale. */
+export const listedForAll = (stated: Config.DefaultLocale): readonly Config.Locale[] => listed(selectionOf(stated), DEFAULT_OF_ALL);
+
+/**
+ * The locales a key missing from `locale` is read in, in order: what
+ * `fallbackLocale` lists for it, for the key that matches it as a range, or
+ * else for every locale, without `locale` itself.
+ */
+export const fallbackLocalesOf = (fallbackLocale: Config.FallbackLocale, locale: Config.Locale): Config.Locale[] => {
+  if (!fallbackLocale) return [];
+
+  if (typeof fallbackLocale === 'string') return fallbackLocale === locale ? [] : [fallbackLocale];
+
+  const key = hasOwn(fallbackLocale, locale) ? locale : rangedKey(fallbackLocale, locale) ?? DEFAULT_OF_ALL;
+
+  return unique(listed(fallbackLocale, key)).filter((member) => member !== locale);
 };
 
 // Every other locale-keyed surface (`locale`, `fallbackLocale`, loader data,

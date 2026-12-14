@@ -439,6 +439,18 @@ describe('/kit', () => {
       expect(await locale({ ...kept, defaultLocale: { sk: 'cs' } }, 'fr', 'valueOf')).toBe('en');
     });
 
+    it('reads a fallbackLocale map: the tables of the locale\'s list on a page render, and `*` as the default without defaultLocale', async () => {
+      const loaders = ['en', 'cs', 'sk', 'de'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({ greeting: locale }) }));
+      const config = { loaders, fallbackLocale: { SK: ['cs', 'en'], '*': ['pl', 'cs'] } };
+
+      const page = await setup(config).load(serverEvent('/', { lang: 'sk' }));
+
+      expect(page.i18n.locale).toBe('sk');
+      expect(Object.keys(page.i18n.translations ?? {}).sort()).toEqual(['cs', 'en', 'sk']);
+      expect((await setup(config).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('cs');
+      expect((await setup({ ...config, defaultLocale: 'de' }).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('de');
+    });
+
     it('sanitizes initLocale and fallbackLocale as the config\'s locales are', async () => {
       const loaders = (...locales: string[]) => locales.map((locale) => ({ locale, namespace: 'common', loader: async () => ({ greeting: locale }) }));
 
@@ -1426,6 +1438,19 @@ describe('/kit', () => {
         answering('cs');
 
         const { wiring, runs } = firstPage(undefined, { fallbackLocale: 'en' });
+        const data = cell<object>(await wiring.load(universalEvent('/', null)));
+        const { i18n } = data.current as { i18n: any };
+
+        opened(wiring, data);
+        expect(i18n.loading).toBe(false);
+        await settled(i18n);
+        expect(runs).toEqual(['cs:/', 'en:/']);
+      });
+
+      it('runs a loader whose source caches once with a fallbackLocale map, whose loaders of the locale\'s list the pass ran too', async () => {
+        answering('cs');
+
+        const { wiring, runs } = firstPage(undefined, { fallbackLocale: { cs: 'en', '*': 'cs' } });
         const data = cell<object>(await wiring.load(universalEvent('/', null)));
         const { i18n } = data.current as { i18n: any };
 

@@ -84,7 +84,7 @@ export namespace Config {
 
   export type DefaultLocale = Locale | { readonly [requested: Locale]: Locale | readonly Locale[] } | undefined;
 
-  export type FallbackLocale = Locale | undefined;
+  export type FallbackLocale = Locale | { readonly [locale: Locale]: Locale | readonly Locale[] } | undefined;
 
   export type FallbackValue = any;
 
@@ -120,6 +120,10 @@ export namespace Config {
     initLocale?: InitLocale;
     /**
      * If you set this property, translations are automatically loaded not for current `locale` only, but for this locale as well. In case there is no translation for current `locale`, fallback locale translation is used instead of translation key placeholder. In a config without `defaultLocale`, this is also used as a fallback when unknown locale is set.
+     *
+     * A map states the fallback per locale: a key names the active locale, matched by range once none spells it (`sk-SK` reaches `sk`, `sk` never `sk-SK`), `'*'` every locale no key names, and a value the locale a missing translation is read in, or a list of them, read in order; an empty list leaves its locale without a fallback. A load of a locale loads the locales listed for it alone. A string selects as `{ '*': string }` does. For an unknown locale, a config without `defaultLocale` reads what the map lists under `'*'`.
+     *
+     * @example { sk: ['cs', 'en'], '*': 'en' }
      */
     fallbackLocale?: FallbackLocale;
     /**

@@ -33,6 +33,11 @@ it('t and l', async () => {
   record(`t, with params (${n(KEYS)} keys)`, 'time', 'µs', micro(() => i18n.t(hit, { name: 'x' })));
   record(`l, a hit (${n(KEYS)} keys)`, 'time', 'µs', micro(() => i18n.l('cs', hit)));
 
+  const chained = new I18n({ parser, log, fallbackLocale: { en: ['sk', 'cs'] }, translations: { en: { ns: { key: 'v' } }, sk: { ns: { key: 'v' } }, cs: { only: { key: 'v' } } } });
+
+  await chained.loadTranslations('en', '/');
+  record('t, from the second locale of a fallbackLocale map', 'time', 'µs', micro(() => chained.t('only.key')));
+
   // `Intl` throws on the locale, which the config serves as it is spelled.
   const rejected = new I18n({ parser, log, translations: { qqq_x: { ns: { key: 'v' } } } });
 

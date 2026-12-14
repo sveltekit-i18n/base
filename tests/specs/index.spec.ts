@@ -457,6 +457,131 @@ describe('i18n instance', () => {
 
     expect(instance.fallbackLocales('cs')).toEqual([]);
   });
+  it('a `fallbackLocale` map lists the fallbacks of each locale, by its key, by range, then by `*`', () => {
+    const instance = new i18n({ parser, log, fallbackLocale: { SK: ['cs', 'en'], 'pt-BR': 'pt', de: ['de', 'en', 'en'], '*': 'en' } });
+
+    expect(instance.fallbackLocales('sk')).toEqual(['cs', 'en']);
+    expect(instance.fallbackLocales('sk-SK')).toEqual(['cs', 'en']);
+    expect(instance.fallbackLocales('pt-BR')).toEqual(['pt']);
+    // A key is no fallback of the locales it is finer than.
+    expect(instance.fallbackLocales('pt-PT')).toEqual(['en']);
+    expect(instance.fallbackLocales('de')).toEqual(['en']);
+    expect(instance.fallbackLocales('cs')).toEqual(['en']);
+    expect(instance.fallbackLocales('en')).toEqual([]);
+    expect(instance.fallbackLocales()).toEqual([]);
+    // Past the length of a language range, no key is read by range.
+    expect(instance.fallbackLocales(`sk-${'ab-'.repeat(19)}ab`)).toEqual(['cs', 'en']);
+    expect(instance.fallbackLocales(`sk-${'ab-'.repeat(20000)}ab`)).toEqual(['en']);
+
+    // A key finer than the locale is not its key, whatever the order of the keys.
+    expect(new i18n({ parser, log, fallbackLocale: { 'en-GB': 'en-US', '*': 'cs' } }).fallbackLocales('en')).toEqual(['cs']);
+    // An empty list is a list: its locale has no fallback.
+    const none = new i18n({ parser, log, fallbackLocale: { sk: [], '*': 'en' } });
+
+    expect(none.fallbackLocales('sk')).toEqual([]);
+    expect(none.fallbackLocales('sk-SK')).toEqual([]);
+    expect(none.fallbackLocales('cs')).toEqual(['en']);
+    expect(new i18n({ parser, log, fallbackLocale: { sk: [] } }).fallbackLocales('sk')).toEqual([]);
+
+    const partial = new i18n({ parser, log, fallbackLocale: { sk: 'cs' } });
+
+    expect(partial.fallbackLocales('sk')).toEqual(['cs']);
+    expect(partial.fallbackLocales('cs')).toEqual([]);
+
+    const named = new i18n({ parser, log, sanitizeLocales: (locale) => locale, fallbackLocale: JSON.parse('{ "__proto__": "cs", "sk": "cs" }') as Record<string, string> });
+
+    expect(named.fallbackLocales('__proto__')).toEqual(['cs']);
+    expect(named.fallbackLocales('constructor')).toEqual([]);
+    expect(named.fallbackLocales('valueOf')).toEqual([]);
+  });
+  it('a `fallbackLocale` map loads the fallbacks of the active locale alone, and `t` reads them in order', async () => {
+    const calls: string[] = [];
+    const tables: Record<string, Record<string, string>> = {
+      sk: { a: 'sk a' },
+      cs: { a: 'cs a', b: 'cs b' },
+      en: { a: 'en a', b: 'en b', c: 'en c' },
+      de: { a: 'de a', d: 'de d' },
+    };
+    const loaders = Object.keys(tables).map((locale) => ({ namespace: 'common', locale, loader: async () => { calls.push(locale); return tables[locale]; } }));
+    const instance = new i18n({ loaders, parser: valueParser, log, fallbackLocale: { sk: ['cs', 'en'], '*': 'en' } });
+
+    await instance.loadTranslations('sk', '');
+
+    expect(calls.sort()).toEqual(['cs', 'en', 'sk']);
+    expect(['a', 'b', 'c', 'd'].map((key) => instance.t(`common.${key}`))).toEqual(['sk a', 'cs b', 'en c', 'common.d']);
+    expect(instance.l('cs', 'common.c')).toBe('en c');
+    expect(instance.l('en', 'common.d')).toBe('common.d');
+    expect(Object.keys(instance.snapshot()).sort()).toEqual(['cs', 'en', 'sk']);
+
+    await instance.setLocale('de');
+
+    expect(calls.sort()).toEqual(['cs', 'de', 'en', 'sk']);
+    expect(instance.fallbackLocales()).toEqual(['en']);
+    expect(['a', 'b', 'd'].map((key) => instance.t(`common.${key}`))).toEqual(['de a', 'en b', 'de d']);
+    expect(Object.keys(instance.snapshot()).sort()).toEqual(['de', 'en']);
+  });
+  it('a `fallbackLocale` map follows a reconfiguration, an empty list, and the hand-off', async () => {
+    const calls: string[] = [];
+    const tables: Record<string, Record<string, string>> = { sk: { a: 'sk a' }, cs: { a: 'cs a', b: 'cs b' }, en: { a: 'en a', b: 'en b', c: 'en c' } };
+    const loaders = Object.keys(tables).map((locale) => ({ id: locale, namespace: 'common', locale, loader: async () => { calls.push(locale); return tables[locale]; } }));
+    const config = { loaders, parser: valueParser, log };
+    const instance = new i18n({ ...config, fallbackLocale: { sk: [], '*': 'en' } });
+
+    // No active locale: what the map lists for every locale.
+    expect(Object.keys(instance.snapshot({ records: true }).translations)).toEqual([]);
+
+    await instance.loadTranslations('sk', '');
+
+    expect(calls).toEqual(['sk']);
+    expect(instance.t('common.b')).toBe('common.b');
+
+    await instance.loadConfig({ ...config, fallbackLocale: { sk: ['cs', 'en'] } });
+    await instance.loadTranslations('sk', '');
+
+    expect(instance.fallbackLocales()).toEqual(['cs', 'en']);
+    expect(['b', 'c'].map((key) => instance.t(`common.${key}`))).toEqual(['cs b', 'en c']);
+
+    const calledBefore = calls.length;
+    const client = new i18n({ ...config, fallbackLocale: { sk: ['cs', 'en'] } });
+
+    client.hydrate(instance.snapshot({ records: true }));
+    await client.loadTranslations('sk', '');
+
+    expect(calls.length).toBe(calledBefore);
+    expect(['a', 'b', 'c'].map((key) => client.t(`common.${key}`))).toEqual(['sk a', 'cs b', 'en c']);
+  });
+  it('a `fallbackLocale` map rejects with the control flow of the fallbacks in `loaders` order', async () => {
+    const toEn: unknown = { status: 307, location: '/en' };
+    const toCs: unknown = { status: 307, location: '/cs' };
+    const loaders = [
+      { namespace: 'common', locale: 'en', loader: async () => { throw toEn; } },
+      { namespace: 'common', locale: 'cs', loader: async () => { throw toCs; } },
+      { namespace: 'common', locale: 'sk', loader: async () => ({}) },
+    ];
+    const instance = new i18n({ loaders, parser, log, fallbackLocale: { sk: ['cs', 'en'] } });
+
+    await expect(instance.loadTranslations('sk', '')).rejects.toBe(toEn);
+  });
+  it('a `fallbackLocale` map gives an unknown locale what it lists under `*`, in a config without `defaultLocale`', async () => {
+    const loaders = ['en', 'cs'].map((locale) => ({ namespace: 'common', locale, loader: async () => ({}) }));
+    const instance = new i18n({ loaders, parser, log, fallbackLocale: { sk: 'cs', '*': ['pl', 'en'] } });
+
+    await instance.loadTranslations('de', '');
+
+    expect(instance.locale).toBe('en');
+
+    const partial = new i18n({ loaders, parser, log, fallbackLocale: { sk: 'cs' } });
+
+    await partial.loadTranslations('sk', '');
+
+    expect(partial.locale).toBeUndefined();
+
+    const stated = new i18n({ loaders, parser, log, defaultLocale: 'cs', fallbackLocale: { '*': 'en' } });
+
+    await stated.loadTranslations('de', '');
+
+    expect(stated.locale).toBe('cs');
+  });
   it('`fallbackLocale` is used instead of an unknown locale', async () => {
     const fallbackLocale = resolved.find(({ locale }) => locale.toLowerCase() !== initLocale.toLowerCase())?.locale;
 
@@ -10601,6 +10726,10 @@ describe('type inference', () => {
     const config = { parser, log, defaultLocale: 'en', translations: { de: {} } } as const;
     const mapped = { parser, log, defaultLocale: { sk: 'cs', pt: ['pt-PT', 'pt-BR'], '*': 'en' }, translations: { de: {} } } as const;
     const alone = { parser, log, defaultLocale: 'en' } as const;
+    const chained = { parser, log, fallbackLocale: { sk: ['cs', 'en'], '*': 'en' }, translations: { de: {} } } as const;
+
+    expectTypeOf<Config.LocalesFromConfig<typeof chained>>().toEqualTypeOf<'de'>();
+    expect(new i18n(chained).fallbackLocales('sk')).toEqual(['cs', 'en']);
 
     expectTypeOf<Config.LocalesFromConfig<typeof config>>().toEqualTypeOf<'de'>();
     expectTypeOf<Config.LocalesFromConfig<typeof mapped>>().toEqualTypeOf<'de'>();
