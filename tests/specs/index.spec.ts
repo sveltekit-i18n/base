@@ -582,6 +582,81 @@ describe('i18n instance', () => {
 
     expect(stated.locale).toBe('cs');
   });
+  it('a `fallbackLocale` map refetches the locales it lists for the active one once their `cache` window elapsed', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const loaders = ['sk', 'cs', 'en', 'de'].map((locale) => ({ namespace: 'common', locale, loader: async () => { calls.push(locale); return { greeting: locale }; } }));
+      const instance = new i18n({ loaders, parser, log, cache: 1000, fallbackLocale: { sk: ['cs', 'en'], '*': 'de' } });
+
+      await instance.loadTranslations('sk', '');
+
+      expect([...calls].sort()).toEqual(['cs', 'en', 'sk']);
+
+      vi.advanceTimersByTime(999);
+      await instance.loadTranslations('sk', '');
+
+      expect(calls).toHaveLength(3);
+
+      vi.advanceTimersByTime(1);
+      await instance.loadTranslations('sk', '');
+
+      expect([...calls].sort()).toEqual(['cs', 'cs', 'en', 'en', 'sk', 'sk']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('a `fallbackLocale` map: a preload evaluates the `cache` window of its locale\'s list, and the call handed its token fetches none of it again', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const tables: Record<string, Record<string, string>> = { de: { a: 'de a' }, sk: { a: 'sk a' }, cs: { a: 'cs a', b: 'cs b' }, en: { a: 'en a', b: 'en b', c: 'en c' } };
+      const loaders = Object.keys(tables).map((locale) => ({ namespace: 'common', locale, loader: async () => { calls.push(locale); return tables[locale]; } }));
+      const instance = new i18n({ loaders, parser: valueParser, log, cache: 1000, fallbackLocale: { sk: ['cs', 'en'] } });
+
+      await instance.loadTranslations('sk', '');
+      await instance.loadTranslations('de', '');
+
+      expect([...calls].sort()).toEqual(['cs', 'de', 'en', 'sk']);
+
+      vi.advanceTimersByTime(1000);
+
+      const preloaded = await instance.preload('sk', '');
+
+      expect([...calls].slice(4).sort()).toEqual(['cs', 'en', 'sk']);
+      expect(instance.locale).toBe('de');
+
+      vi.advanceTimersByTime(1000);
+
+      const call = instance.loadTranslations('sk', '', { preloaded });
+
+      expect(instance.locale).toBe('sk');
+      expect(['a', 'b', 'c'].map((key) => instance.t(`common.${key}`))).toEqual(['sk a', 'cs b', 'en c']);
+
+      await call;
+
+      expect(calls).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('a `fallbackLocale` map reads its keys and the locales it lists through a custom `sanitizeLocales`, and `*` as it is', async () => {
+    const seen: string[] = [];
+    const sanitizeLocales = (locale: string) => { seen.push(locale); return locale.replace(/^x-/i, '').toLowerCase(); };
+    const tables: Record<string, Record<string, string>> = { sk: { a: 'sk a' }, cs: { a: 'cs a', b: 'cs b' }, en: { a: 'en a', b: 'en b', c: 'en c' } };
+    const loaders = Object.keys(tables).map((locale) => ({ namespace: 'common', locale, loader: async () => tables[locale] }));
+    const instance = new i18n({ loaders, parser: valueParser, log, sanitizeLocales, fallbackLocale: { 'x-SK': ['x-CS', 'EN'], '*': 'x-EN' } });
+
+    expect(seen).toEqual(expect.arrayContaining(['x-SK', 'x-CS', 'EN', 'x-EN']));
+    expect(seen).not.toContain('*');
+
+    await instance.loadTranslations('Sk', '');
+
+    expect(instance.locale).toBe('sk');
+    expect(instance.fallbackLocales()).toEqual(['cs', 'en']);
+    expect(instance.fallbackLocales('DE')).toEqual(['en']);
+    expect(['a', 'b', 'c'].map((key) => instance.t(`common.${key}`))).toEqual(['sk a', 'cs b', 'en c']);
+  });
   it('`fallbackLocale` is used instead of an unknown locale', async () => {
     const fallbackLocale = resolved.find(({ locale }) => locale.toLowerCase() !== initLocale.toLowerCase())?.locale;
 
