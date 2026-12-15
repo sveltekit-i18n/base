@@ -9,9 +9,9 @@ name: Matrix
 #   command for them, and on one combination each of macOS (Node 24) and
 #   Windows (Node 26, then TypeScript 7's command), so every Node line, OS,
 #   TypeScript and runtime appears at least once without multiplying them.
-#   macOS and Windows run on every event but a draft pull request: on its
-#   `ready_for_review`, which a caller's `pull_request` types must name, and
-#   on master.
+#   macOS and Windows run on every event but a pull request: on a push to
+#   master and on a release, whose `publish.yml` calls the caller's
+#   `tests.yml` for the package it releases.
 # - TypeScript: on Ubuntu, each TypeScript major the package names a command
 #   for, installed over the lockfile's after a build with the lockfile's own.
 # - Lint.
@@ -83,14 +83,14 @@ jobs:
         # The maintained LTS lines (engines declares >=22), the alternative
         # runtimes and the two other platforms. A leg excluded by an empty
         # value is no leg: an exclude that matches nothing excludes nothing.
-        # `github` is the caller's event, so a draft pull request of any
-        # caller leaves the two other platforms out.
+        # `github` is the caller's event, so a pull request of any caller
+        # leaves the two other platforms out.
         leg: [Node 22, Node 24, Node 26, Bun, Deno, macOS, Windows]
         exclude:
           - leg: ${{ inputs.bun == '' && 'Bun' || '' }}
           - leg: ${{ inputs.deno == '' && 'Deno' || '' }}
-          - leg: ${{ (!inputs.platforms || (github.event_name == 'pull_request' && github.event.pull_request.draft)) && 'macOS' || '' }}
-          - leg: ${{ (!inputs.platforms || (github.event_name == 'pull_request' && github.event.pull_request.draft)) && 'Windows' || '' }}
+          - leg: ${{ (!inputs.platforms || github.event_name == 'pull_request') && 'macOS' || '' }}
+          - leg: ${{ (!inputs.platforms || github.event_name == 'pull_request') && 'Windows' || '' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
