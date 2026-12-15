@@ -15,6 +15,10 @@ jobs:
   # svelte-package produces too, and the lint reads the build, which
   # `dist.spec.ts` imports and the type-checked rules read.
   Tests:
+    # The automation app pushes nothing here but the release commit of
+    # `publish.yml`, which changes only the version and BENCH.md, on the
+    # commit its `tests` job ran this on.
+    if: github.event_name != 'push' || github.actor != 'automation-for-actions[bot]'
     uses: ./.github/workflows/matrix.yml
     with:
       test: npm run test && npm run test:dist
