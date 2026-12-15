@@ -44,7 +44,7 @@ repositories:
 | Tests | Vitest + `vite-plugin-svelte` (compiles `.svelte.ts` and the test components), environment `node` (`happy-dom` for `kit.spec.ts`); every suite runs twice, the rune modules compiled for the server and for the client (which also resolves with the `browser` condition, so `svelte` runs effects and `#kit-*` picks the browser half), except `async.spec.ts`, which runs only in a third project, `async`: a client compile in `happy-dom` that compiles the `*.async.svelte` components with `experimental.async`; each project aliases the `#kit-*` imports to the source it runs, and `tsconfig.json` maps them with `paths` |
 | Lint | ESLint 10 flat config (`eslint.config.js`): typescript-eslint 8 type-checked + `@stylistic` + `import-x/no-extraneous-dependencies` |
 | Runtime peer | `svelte >=5` (runes; no `svelte/store`) |
-| CI | `.github/workflows/matrix.yml` — the family's test matrix, which every repository's `tests.yml` calls (`uses: sveltekit-i18n/base/.github/workflows/matrix.yml@master`) with its own commands: the suite on Ubuntu on Node 22, 24 and 26, on Bun and on Deno, and on one leg each of macOS (Node 24) and Windows (Node 26, then the TypeScript 7 command), which a draft pull request leaves out, so a caller's `pull_request` names `ready_for_review` among its types; a TypeScript 6 and a TypeScript 7 leg on Ubuntu, after a build on the lockfile's (7, without a compiler API, runs only what calls the `tsc` binary); and ESLint without `--fix`. This repository calls it by path, so its own pull request runs a change to it; a change reaches every other repository the moment it merges, so it is also run from a pull request of a caller that points at the branch (`@<branch>`) before it merges. `.github/workflows/tests.yml` — this package's commands (the suite and `test:dist`; 7 compiles the registry and the strict programs); `bench.yml` — the benchmark of a pull request against its base, re-run by `bench-label.yml` when its `bench-accepted` label changes |
+| CI | `.github/workflows/matrix.yml` — the family's test matrix, which every repository's `tests.yml` calls (`uses: sveltekit-i18n/base/.github/workflows/matrix.yml@master`) with its own commands: the suite on Ubuntu on Node 22, 24 and 26, on Bun and on Deno, and on one leg each of macOS (Node 24) and Windows (Node 26, then the TypeScript 7 command), which a draft pull request leaves out, so a caller's `pull_request` names `ready_for_review` among its types; a TypeScript 6 and a TypeScript 7 leg on Ubuntu, after a build on the lockfile's (7, without a compiler API, runs only what calls the `tsc` binary); and ESLint without `--fix`. This repository calls it by path, so its own pull request runs a change to it; a change reaches every other repository the moment it merges, so it is also run from a pull request of a caller that points at the branch (`@<branch>`) before it merges. `.github/workflows/tests.yml` — this package's commands (the suite and `test:dist`; 7 compiles the registry, the strict and the declarations programs); `bench.yml` — the benchmark of a pull request against its base, re-run by `bench-label.yml` when its `bench-accepted` label changes |
 
 ## Commands
 
@@ -88,6 +88,8 @@ repositories:
 | `tests/types/registry/` | type fixtures of the schema registry — programs of their own, outside `typecheck` |
 | `tests/specs/strict.spec.ts` | compiles the `tests/types/strict/` program with `tsc` |
 | `tests/types/strict/` | the shipped declarations under the options an app may add to `strict` (`exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`) — outside `typecheck` |
+| `tests/specs/declarations.spec.ts` | emits the declarations of the `tests/types/declarations/` program with `tsc`, then compiles `exact.ts` against them under `exactOptionalPropertyTypes` |
+| `tests/types/declarations/` | a library exporting an extension typed by an `Operator` and an instance piped through it, against the shipped declarations, and `exact.ts`, a program reading what it emits — outside `typecheck` |
 | `tests/utils/tsc.ts` | `compile()`: runs `tsc` over a program under `tests/types/` |
 | `tests/specs/cost.spec.ts` | the checker's cost of a `t`/`l` call, counted in the `tests/types/cost/` probe |
 | `tests/types/cost/` | the probe program — outside `typecheck`, compiled in process by `tests/utils/cost.ts` |
@@ -371,7 +373,10 @@ repositories:
   `this['input']`, applied by `Extension.Apply` and carried as a type-only brand
   by `Extension.Generic`. A generic FUNCTION signature cannot carry that
   dependency: reading one instantiates its type parameters at their constraints,
-  so the pipe would fold `unknown` and erase the surface outright.
+  so the pipe would fold `unknown` and erase the surface outright. The brand's
+  key, `'~operator'`, is a contract: an extension's emitted declaration spells
+  it out, and a declaration whose key `Piped` no longer reads types its
+  instance as `any`, so it never changes within a major.
 - **`config.schema` types `t`/`l`, at construction time and type-only.** It
   narrows keys and payloads from the config that reaches the constructor; only
   its TYPE is read, so the slot may hold an empty value

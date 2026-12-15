@@ -61,3 +61,4 @@ Thumbs.db
 *.mov
 *.wmv
 
+/tests/types/declarations/.emit-*

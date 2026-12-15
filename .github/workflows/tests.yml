@@ -21,9 +21,10 @@ jobs:
       lint: npm run build && npx eslint .
       typescript-6: npm run test && npm run test:dist
       # The programs `tsc` compiles: the registry and the strict options,
-      # against the source and the build.
+      # against the source and the build, and a library's emitted declarations
+      # and a program reading them, against the build.
       typescript-7: >-
-        npx vitest run tests/specs/registry.spec.ts tests/specs/strict.spec.ts &&
+        npx vitest run tests/specs/registry.spec.ts tests/specs/strict.spec.ts tests/specs/declarations.spec.ts &&
         npx vitest run --config vitest.dist.config.ts -t registry
       # `bun x` resolves the binary but runs it on Node; `--bun` is what puts
       # the suite on Bun's own runtime.
