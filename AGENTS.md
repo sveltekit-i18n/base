@@ -804,20 +804,41 @@ exactly, so a dependency released after it forces another release of it.
   the npm pages, `docs/`, the site and the examples. It is ordered so that no package
   is published twice: a package goes out only once no later step can change
   it, and no step after its publish needs it changed.
-- **Leaves first.** `base`, then the parsers, the extensions and `typegen`,
-  then `sveltekit-i18n`, and `sv` last: it installs the rest of the family at
-  the ranges of its own `devDependencies` (`parser-curly` through
-  `sveltekit-i18n`), so a release of any of them is a release of `sv`. A
-  package is not published while a package it depends on holds an unreleased
-  change or a planned fix it needs, unless the user deferred that fix by name.
-- **Bump the family first.** Before any publish, check every range the
-  package holds on the family — `devDependencies`, peer ranges,
-  `sveltekit-i18n`'s exact pins, the lockfiles, the site's and the examples'
-  — and any line of its docs or CHANGELOG naming the version it is tested
-  against. Each one behind the latest released version moves to it in a pull
-  request merged before the publish, so no package is published tested
-  against versions the family has moved past. A peer range is widened, never
-  narrowed.
+- **The order is the dependency graph.** Package A is published before
+  package B whenever B's own `package.json` names A — under `dependencies`
+  (`sveltekit-i18n`'s exact pins), `peerDependencies` or `devDependencies`.
+  An alias kept on an old version on purpose (`base-3.2`,
+  `sveltekit-i18n-3.0`) is no edge, and neither are the examples and the
+  site, which no tarball carries and which move after the packages they run
+  (*Close the loop*). Read today, that is `base`; the parsers;
+  `extension-html`, `extension-markdown` and `extension-stores`, whose tests
+  install the parsers; `extension-typed-access`, whose tests install
+  `extension-html` and `extension-stores`; `sveltekit-i18n`; `typegen`, whose
+  tests install `sveltekit-i18n`; and `sv` last, which installs the rest of
+  the family at the ranges of its own `devDependencies`, so a release of any
+  of them is a release of `sv`. The graph is read afresh from the manifests
+  for every plan, never from this list, and the plan's order is checked
+  against it again before each offer to merge a pull request of the release
+  and before each publish. A cycle between the manifests is no order: stop
+  and ask. A package is not published while a package it depends on holds an
+  unreleased change or a planned fix it needs, unless the user deferred that
+  fix by name.
+- **Bump the family first, always.** Once a package of the family is
+  published, every package of the plan that names it moves to it before its
+  own publish, in a pull request merged first: a `devDependencies` range
+  takes the new version as its floor (`^3.5.1`), an exact pin takes it
+  exactly, and the lockfile resolves it — a range that already admits the
+  version (`^3.5.0` admits 3.5.1) is still behind while the lockfile holds an
+  older one. This holds whether or not the package needs anything the new
+  version brings: a package is published tested against the family as
+  released, never against a version the family has moved past, so the bump
+  is a step of the plan the publish waits on, never skipped because the
+  package's own change is unrelated. The same check covers every other range
+  the package holds on the family — the site's and the examples' ranges on
+  packages released before it included — and any line of its docs or
+  CHANGELOG naming the version it is tested against. A peer range is widened
+  when the new version falls outside it, never narrowed, and never raised for
+  the bump alone.
 - **What npm shows is the version it shows.** Before each publish, go through
   what the tarball carries (`npm pack --dry-run`) — the README, which is the
   npm page, and every other document in it — and the docs those send readers
