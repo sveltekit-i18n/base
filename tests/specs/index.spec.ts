@@ -11146,6 +11146,18 @@ describe('utils', () => {
       restore();
     }
   });
+  it('`toDotNotation` flattens a translation nested far past the call-stack depth', () => {
+    // Recursion on `walk` made depth 3,000 and above throw a `RangeError`.
+    const depth = 10_000;
+    let value: any = 'x';
+
+    for (let i = 0; i < depth; i += 1) value = { a: value };
+
+    const output: any = toDotNotation(value);
+
+    expect(output[Array(depth).fill('a').join('.')]).toBe('x');
+    expect(Object.keys(output)).toHaveLength(1);
+  });
   it('`toDotNotation` keeps a literal `__proto__` key an own property', () => {
     // JSON.parse creates real own '__proto__' keys (object literals would not).
     const output: any = toDotNotation(JSON.parse('{"__proto__": {"polluted": "yes"}, "plain": "ok"}'));

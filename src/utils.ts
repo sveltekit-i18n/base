@@ -646,21 +646,32 @@ export const toDotNotation: DotNotation.T = (input, preserveArrays, parentKey) =
     const output: any = Object.create(null);
     let hasEntries = false;
 
-    const walk = (node: any, prefix?: string) => {
-      Object.keys(node).forEach((key) => {
-        const value = node[key];
-        const outputKey = prefix ? `${prefix}.${key}` : `${key}`;
+    // An explicit stack, not recursion: the call stack would bound how deep a
+    // catalogue a loader can deliver (depth 3,000 already threw a RangeError).
+    // A frame per level keeps the depth-first key order of the recursive walk.
+    const stack: { node: any; prefix?: string; keys: string[]; index: number }[] = [
+      { node: input, prefix: parentKey, keys: Object.keys(input), index: 0 },
+    ];
 
-        if (value && typeof value === 'object' && !(preserveArrays && Array.isArray(value))) {
-          walk(value, outputKey);
-        } else {
-          output[outputKey] = toDotNotation(value, preserveArrays);
-          hasEntries = true;
-        }
-      });
-    };
+    while (stack.length) {
+      const frame = stack[stack.length - 1];
 
-    walk(input, parentKey);
+      if (frame.index >= frame.keys.length) {
+        stack.pop();
+        continue;
+      }
+
+      const key = frame.keys[frame.index++];
+      const value = frame.node[key];
+      const outputKey = frame.prefix ? `${frame.prefix}.${key}` : `${key}`;
+
+      if (value && typeof value === 'object' && !(preserveArrays && Array.isArray(value))) {
+        stack.push({ node: value, prefix: outputKey, keys: Object.keys(value), index: 0 });
+      } else {
+        output[outputKey] = toDotNotation(value, preserveArrays);
+        hasEntries = true;
+      }
+    }
 
     if (hasEntries) {
       return Object.setPrototypeOf(output, Object.prototype);
