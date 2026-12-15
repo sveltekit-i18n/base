@@ -1,0 +1,13 @@
+{
+  // The shipped declarations, reached by package name through the `exports`
+  // map, in a program that emits its own: a library exporting an extension it
+  // built, and an instance piped through it. `exact.ts` reads what it emits.
+  "extends": "../registry/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "."
+  },
+  "include": ["extension.ts"]
+}

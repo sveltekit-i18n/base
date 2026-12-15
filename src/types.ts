@@ -228,8 +228,6 @@ export namespace Config {
   };
 }
 
-declare const operator: unique symbol;
-
 declare const preloaded: unique symbol;
 
 export namespace Extension {
@@ -274,8 +272,13 @@ export namespace Extension {
    * ```ts
    * const withStores: Extension.Generic<WithStores> = (i18n) => ...;
    * ```
+   *
+   * Its key is a string, so the declaration of an exported extension can
+   * spell it. A declaration emitted without `exactOptionalPropertyTypes` adds
+   * `| undefined` to the brand, which `Piped` reads past where that option is
+   * set.
    */
-  export type Generic<O extends Operator> = T & { readonly [operator]?: O };
+  export type Generic<O extends Operator> = T & { readonly '~operator'?: O };
 
   /** The `extensions` tuple carried by a config; `[]` when absent. */
   export type FromConfig<C> = C extends { extensions: infer E extends readonly T[] } ? E : [];
@@ -288,7 +291,7 @@ export namespace Extension {
    * `extensions` array (or none at all) degrades to the plain instance type.
    */
   export type Piped<Instance, Extensions> = Extensions extends readonly [infer Head, ...infer Rest]
-    ? Piped<Head extends { readonly [operator]?: infer O extends Operator }
+    ? Piped<Head extends { readonly '~operator'?: (infer O extends Operator) | undefined }
       ? Apply<O, Instance>
       : Head extends T<any, infer Out> ? Out : Instance, Rest>
     : Instance;
