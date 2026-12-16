@@ -19,6 +19,7 @@ when a `.ts` file is imported from a `.js` module or a plain `<script>`.
 - [Utilities](#utilities)
 - [The parser contract](#the-parser-contract)
 - [TypeScript](#typescript)
+- [Upgrading from 3.5](#upgrading-from-35)
 - [Upgrading from 3.4](#upgrading-from-34)
 - [Upgrading from 3.3](#upgrading-from-33)
 - [Upgrading from 3.2](#upgrading-from-32)
@@ -1046,7 +1047,8 @@ before the key existed.
 
 **Deprecated:** state [`defaultLocale`](#defaultlocale) instead. Without
 `/kit`, also start the first load yourself: `i18n.loadTranslations(locale)` is
-the load the constructor started.
+the load the constructor started. A config that states it is reported at
+`warn`, once per config (see [Upgrading from 3.5](#upgrading-from-35)).
 
 The initial locale: the one an instance starts in when nothing else decides.
 
@@ -4496,6 +4498,24 @@ import type { Matcher } from '@sveltekit-i18n/base';
 
 const products: Matcher<[route: string]> = (route) => route.startsWith('/products');
 ```
+
+---
+
+## Upgrading from 3.5
+
+A 3.5 config loads in 3.6 as it is. What behaves differently:
+
+**A stated [`initLocale`](#initlocale) is reported.** A config that states it
+logs a deprecation at `warn` through its logger, once per config. A config is
+told by its `loaders` list, or without one by its `translations`, so a config
+read again by [`loadConfig()`](#loadconfigconfig), a copy of it (`{ ...config }`,
+as a wrapper such as `sveltekit-i18n` makes on every call) and an instance
+built from it per request report it once. With [`defineI18n()`](#sveltekit),
+which reports the config it is given, that is once per process on the server
+and at most once per page load in the browser, where a page hydrated from a
+server `load` reports nothing. It behaves as it did. To silence it, state
+[`defaultLocale`](#defaultlocale) instead, as the
+[3.4 upgrade notes](#deprecated) describe.
 
 ---
 

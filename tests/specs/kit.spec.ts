@@ -355,6 +355,25 @@ describe('/kit', () => {
       expect((await init.load(serverEvent('/', { lang: 'cs', isDataRequest: true }))).i18n.locale).toBe('cs');
     });
 
+    it('reports a stated initLocale once per config, not per request, and not for a config without it', async () => {
+      const deprecated = (warnings: string[]) => warnings.filter((message) => message.includes("'initLocale' is deprecated"));
+      const init = setup({ initLocale: 'en' });
+
+      expect(deprecated(init.warnings)).toEqual([]);
+
+      await init.load(serverEvent('/', { lang: 'fr' }));
+      await init.load(serverEvent('/', { lang: 'cs' }));
+      await init.load(serverEvent('/', { lang: 'en', isDataRequest: true }));
+
+      expect(deprecated(init.warnings)).toHaveLength(1);
+
+      const stated = setup({ defaultLocale: 'en' });
+
+      await stated.load(serverEvent('/', { lang: 'fr' }));
+
+      expect(deprecated(stated.warnings)).toEqual([]);
+    });
+
     it('falls back to defaultLocale alone where the config states it, and loads nothing for it otherwise', async () => {
       const stated = setup({ defaultLocale: 'en', initLocale: 'cs', fallbackLocale: 'cs' });
 

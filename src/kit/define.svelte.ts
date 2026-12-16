@@ -7,7 +7,7 @@ import { I18n } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
 import type { LocaleRequest } from '../utils.js';
-import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, matchRequest, oneLeadingSlash, paramsSignature, quietlySanitized, readRequest, refusedBy, refusesLocale, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
+import { configLocales, DEFAULT_OF_ALL, fallbackLocalesOf, listedForAll, localeLoaders, matchLocale, matchRequest, oneLeadingSlash, paramsSignature, quietlySanitized, readRequest, refusedBy, refusesLocale, reportInitLocale, resolveLoaders, routedPathname, routeLoaders, sanitizeSelection, sanitizeLocales, sanitizerFactory, textDirection, withoutBasePath } from '../utils.js';
 import { HOSTING, TRANSLATION, type Hosting, type Negotiated, type Params, type Setup, type Shared, type Translation } from './internal.js';
 import type { Kit } from './types.js';
 
@@ -101,6 +101,9 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
     if (configured) return configured;
 
     if (config.log) setLogger(loggerFactory(config.log));
+
+    // The instances it builds leave `initLocale` out, so the config reports it here.
+    reportInitLocale(config);
 
     try {
       const loaders = resolveLoaders(config.loaders, config.sanitizeLocales);
