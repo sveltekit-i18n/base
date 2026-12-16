@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import i18n from '../../src/index.js';
 import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
 import { logger, loggerFactory, setLogger } from '../../src/logger.js';
-import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
+import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, mergeTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
@@ -11632,6 +11632,366 @@ describe('utils', () => {
 
     expect(resolveLoaders(loaders).map(({ id }) => id)).toEqual(['en', 'cs', 'de'].map((locale) => JSON.stringify([locale, 'home', ['s:/', 'r:/^\\/home$/', 's:/about']])));
     expect(described).toBe(2);
+  });
+});
+
+describe('deep translations', () => {
+  // Deeper than a recursive walk survives on any supported runtime.
+  const DEPTH = 100_000;
+  // Deep enough that recursion overflows there on Node 22 (from ~3,000) and on
+  // Bun (from ~10,000), shallow enough for an instance to hold it.
+  const INSTANCE_DEPTH = 30_000;
+
+  // `{ k: { k: … { k: leaf } } }`, `depth` levels down.
+  const nested = (depth: number, leaf: unknown, key = 'k'): any => {
+    let value: any = leaf;
+
+    for (let i = 0; i < depth; i += 1) value = { [key]: value };
+
+    return value;
+  };
+
+  const leafOf = (value: any, key = 'k'): unknown => {
+    let node = value;
+
+    while (node && typeof node === 'object' && key in node) node = node[key];
+
+    return node;
+  };
+
+  it('`mergeTranslations` merges branches of any depth', () => {
+    const conflicts: string[] = [];
+    const merged = mergeTranslations(nested(DEPTH, { a: 'a' }), nested(DEPTH, { b: 'b' }), 'ns', (path) => conflicts.push(path));
+
+    expect(leafOf(merged)).toEqual({ a: 'a', b: 'b' });
+    expect(conflicts).toEqual([]);
+
+    mergeTranslations(nested(DEPTH, 'old'), nested(DEPTH, { b: 'b' }), 'ns', (path) => conflicts.push(path));
+
+    expect(conflicts).toEqual([`ns${'.k'.repeat(DEPTH)}`]);
+  });
+
+  it('`maskTranslations` masks branches of any depth', () => {
+    const masked = maskTranslations(nested(DEPTH, { a: 'a', b: 'b' }), nested(DEPTH, { b: 'c' }));
+
+    expect(leafOf(masked)).toEqual({ a: 'a' });
+    expect(leafOf(maskTranslations(nested(DEPTH, 'a'), nested(DEPTH, 'b')))).toEqual({});
+  });
+
+  it('`toDotNotation` flattens branches of any depth', () => {
+    const key = Array.from({ length: DEPTH }, () => 'k').join('.');
+
+    expect(Object.keys(toDotNotation(nested(DEPTH, 'a')) as object)).toEqual([key]);
+    expect(Object.keys(toDotNotation(nested(DEPTH, 'a'), true) as object)).toEqual([key]);
+    expect(toDotNotation(nested(DEPTH, {}))).toBeNull();
+  });
+
+  it('`toDotNotation` keeps lists of any depth under `preserveArrays`', () => {
+    let list: any = [{ a: { b: 'b' } }];
+
+    for (let i = 0; i < DEPTH; i += 1) list = i % 2 ? [list, 'x'] : [{ k: list }];
+
+    let node: any = toDotNotation({ list }, true);
+
+    node = node.list;
+
+    for (let i = DEPTH - 1; i >= 0; i -= 1) {
+      if (i % 2) {
+        expect(node[1]).toBe('x');
+        node = node[0];
+      } else {
+        node = node[0].k;
+      }
+    }
+
+    expect(node).toEqual([{ 'a.b': 'b' }]);
+  });
+
+  it('`maskOutputKeys` masks branches of any depth', () => {
+    const target = nested(DEPTH, { a: 'a', b: 'b' });
+    const masked = maskOutputKeys(target, new Set([`ns${'.k'.repeat(DEPTH)}.b`]), 'ns');
+
+    expect(leafOf(masked)).toEqual({ a: 'a' });
+    expect(maskOutputKeys(target, new Set(['ns.other']), 'ns')).toBe(target);
+  });
+
+  it('`omitProtoKeys` reads and copies branches of any depth', () => {
+    const clean = nested(DEPTH, ['a', { b: 'b' }]);
+
+    expect(omitProtoKeys(clean)).toBe(clean);
+
+    const omitted = omitProtoKeys(nested(DEPTH, JSON.parse('{"__proto__": "x", "a": "a"}')));
+
+    expect(leafOf(omitted)).toEqual({ a: 'a' });
+    expect(Object.keys(leafOf(omitted) as object)).toEqual(['a']);
+  });
+
+  it('loads, seeds and snapshots tables of any depth', async () => {
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      preprocess: 'none',
+      translations: { en: nested(INSTANCE_DEPTH, { seed: 'seed' }) },
+      loaders: [{ locale: 'en', namespace: 'k', loader: async () => nested(INSTANCE_DEPTH - 1, { loaded: 'loaded' }) }],
+    });
+
+    await instance.loadTranslations('en');
+    instance.addTranslations({ en: nested(INSTANCE_DEPTH, { added: 'added' }) });
+
+    expect(leafOf(instance.translations.en)).toEqual({ seed: 'seed', loaded: 'loaded', added: 'added' });
+    expect(leafOf(instance.snapshot().en)).toEqual({ seed: 'seed', loaded: 'loaded', added: 'added' });
+  });
+
+  it.each(['full', 'preserveArrays'] as const)('loads, seeds and snapshots tables of any depth under `preprocess: %j`', async (preprocess) => {
+    const key = (leaf: string) => [...Array.from({ length: INSTANCE_DEPTH }, () => 'k'), leaf].join('.');
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      preprocess,
+      translations: { en: nested(INSTANCE_DEPTH, { seed: 'seed', shadowed: 'seed' }) },
+      loaders: [{ locale: 'en', namespace: 'k', loader: async () => nested(INSTANCE_DEPTH - 1, { loaded: 'loaded', shadowed: 'loaded' }) }],
+    });
+
+    await instance.loadTranslations('en');
+    instance.addTranslations({ en: nested(INSTANCE_DEPTH, { added: ['added'] }) });
+
+    expect(instance.t(key('seed'))).toBe('seed');
+    expect(instance.t(key('loaded'))).toBe('loaded');
+    expect(instance.t(key('shadowed'))).toBe('loaded');
+    expect(instance.translations.en[preprocess === 'full' ? key('added.0') : key('added')]).toEqual(preprocess === 'full' ? 'added' : ['added']);
+    expect(leafOf(instance.snapshot().en)).toEqual({ seed: 'seed', loaded: 'loaded', shadowed: 'loaded', added: ['added'] });
+  });
+
+  describe('past the depth a walk is handed over at', () => {
+    // Deeper than the helpers recurse, shallow enough to read every level back.
+    const WRAP = 300;
+    const path = '.k'.repeat(WRAP);
+
+    const holed = (...items: unknown[]): unknown[] => {
+      const list: unknown[] = [];
+
+      items.forEach((item, index) => {
+        if (item !== undefined) list[index] = item;
+      });
+
+      list.length = items.length;
+
+      return list;
+    };
+
+    const shared = { a: 'a' };
+
+    const fixtures = (): Array<[string, any]> => [
+      ['a list with holes', { l: holed('a', undefined, { b: 'b' }) }],
+      ['a list ending in a hole', { l: holed({ b: 'b' }, undefined) }],
+      ['an empty object in a list', { l: [{}, 'a'] }],
+      ['an empty key in a list item', { l: [{ '': { a: 'a' } }] }],
+      ['a nested list', { l: [['a', { b: { c: 'c' } }]] }],
+      ['an empty branch', { e: {}, a: 'a' }],
+      ['an `undefined` leaf', { u: undefined, a: 'a' }],
+      ['a `__proto__` key', JSON.parse('{"__proto__": {"a": "a"}, "b": "b"}')],
+      ['a `__proto__` key in a list item', { l: holed(undefined, JSON.parse('{"__proto__": "x", "a": "a"}')) }],
+      ['a `__proto__` key in a list ending in a hole', { l: holed(JSON.parse('{"__proto__": "x", "a": "a"}'), undefined) }],
+      ['a branch shared by two keys', { x: shared, y: [shared, shared] }],
+    ];
+
+    it.each(fixtures())('`toDotNotation` flattens %s as it does at the top', (_, fixture) => {
+      for (const preserveArrays of [false, true]) {
+        const flat = toDotNotation(fixture, preserveArrays) as Record<string, unknown> | null;
+        const deep = toDotNotation(nested(WRAP, fixture), preserveArrays, 'p');
+
+        expect(deep).toStrictEqual(flat && Object.fromEntries(Object.entries(flat).map(([key, value]) => [`p${path}.${key}`, value])));
+      }
+    });
+
+    it.each(fixtures())('`omitProtoKeys` copies %s as it does at the top', (_, fixture) => {
+      const wrapped = nested(WRAP, fixture);
+      const omitted = omitProtoKeys(wrapped);
+
+      expect(leafOf(omitted)).toStrictEqual(omitProtoKeys(fixture));
+
+      if (omitProtoKeys(fixture) === fixture) expect(omitted).toBe(wrapped);
+    });
+
+    it.each([
+      ['an empty source branch', { a: { x: 'x' } }, { a: {} }],
+      ['a list over a branch', { a: { x: 'x' } }, { a: ['y'] }],
+      ['a leaf over a branch', { a: { x: 'x' } }, { a: 'y' }],
+      ['a list with holes', { a: 'a' }, { l: holed('a', undefined, 'c') }],
+      ['a `__proto__` key', { a: 'a' }, JSON.parse('{"__proto__": {"b": "b"}}')],
+      ['a branch shared by two keys', { x: shared, y: shared }, { x: { b: 'b' }, y: shared }],
+    ])('`mergeTranslations` merges %s as it does at the top', (_, target, source) => {
+      const conflicts: string[] = [];
+      const deepConflicts: string[] = [];
+      const merged = mergeTranslations(target, source, 'ns', (at) => conflicts.push(at));
+      const deep = mergeTranslations(nested(WRAP, target), nested(WRAP, source), 'ns', (at) => deepConflicts.push(at));
+
+      expect(leafOf(deep)).toStrictEqual(merged);
+      expect(deepConflicts).toEqual(conflicts.map((at) => at.replace(/^ns/, `ns${path}`)));
+    });
+
+    it.each([
+      ['a key whose source is `undefined`', { a: 'a', b: 'b' }, { a: undefined }],
+      ['an empty source branch', { a: { x: 'x' } }, { a: {} }],
+      ['a list', { l: ['a', 'b'], a: 'a' }, { l: ['c'] }],
+      ['a `__proto__` key', JSON.parse('{"__proto__": {"a": "a"}, "b": "b"}'), JSON.parse('{"__proto__": {"a": "x"}}')],
+      ['a branch shared by two keys', { x: shared, y: shared }, { x: { a: 'b' } }],
+    ])('`maskTranslations` masks %s as it does at the top', (_, target, source) => {
+      expect(leafOf(maskTranslations(nested(WRAP, target), nested(WRAP, source)))).toStrictEqual(maskTranslations(target, source));
+    });
+
+    it.each([
+      ['`toString`', { toString: 'ts', a: 'a' }],
+      ['`__proto__`', JSON.parse('{"__proto__": {"a": "a"}, "a": "a"}')],
+    ])('`maskTranslations` keeps %s when only the target holds it', (_, target) => {
+      const source = { a: 'b' };
+      const masked = maskTranslations(target, source);
+      const deep = leafOf(maskTranslations(nested(WRAP, target), nested(WRAP, source))) as object;
+      const name = Object.keys(target)[0];
+
+      expect(Object.keys(masked)).toEqual([name]);
+      expect(deep).toStrictEqual(masked);
+      expect(Object.keys(deep)).toEqual([name]);
+    });
+
+    it('`mergeTranslations` returns the target branch itself for an empty source branch', () => {
+      const target = { a: { x: 'x' }, b: 'b' };
+      const merged = mergeTranslations(target, { a: {}, c: 'c' }, 'ns');
+      const deep = leafOf(mergeTranslations(nested(WRAP, target), nested(WRAP, { a: {}, c: 'c' }), 'ns')) as any;
+
+      expect(merged.a).toBe(target.a);
+      expect(deep.a).toBe(target.a);
+      expect(leafOf(mergeTranslations(nested(WRAP, target), nested(WRAP, {}), 'ns'))).toBe(target);
+    });
+
+    it('`omitProtoKeys` keeps a clean branch beside a `__proto__` key as it is', () => {
+      const fixture = {
+        clean: { a: 'a', l: ['b', { c: 'c' }] },
+        dirty: JSON.parse('{"__proto__": "x", "b": "b"}'),
+      };
+      const omitted = omitProtoKeys(fixture);
+      const deep = leafOf(omitProtoKeys(nested(WRAP, fixture))) as any;
+
+      expect(omitted.clean).toBe(fixture.clean);
+      expect(deep.clean).toBe(fixture.clean);
+      expect(deep.dirty).toStrictEqual({ b: 'b' });
+    });
+
+    it.each([
+      ['a key in a list item', { l: ['a', { b: 'b', c: 'c' }] }, ['l.1.b']],
+      ['a key in a list with holes', { l: holed('a', undefined, { b: 'b' }) }, ['l.2.b']],
+      ['an item of a list', { l: ['a', 'b'] }, ['l.0']],
+      ['a branch shared by two keys', { x: shared, y: shared }, ['x.a']],
+      ['no key it holds', { a: 'a', l: ['b'] }, ['other']],
+    ])('`maskOutputKeys` masks %s as it does at the top', (_, target, keys) => {
+      for (const preserveArrays of [false, true]) {
+        const wrapped = nested(WRAP, target);
+        const masked = maskOutputKeys(target, new Set(keys.map((key) => `ns.${key}`)), 'ns', preserveArrays);
+        const deep = maskOutputKeys(wrapped, new Set(keys.map((key) => `ns${path}.${key}`)), 'ns', preserveArrays);
+
+        expect(leafOf(deep)).toStrictEqual(masked);
+
+        if (masked === target) expect(deep).toBe(wrapped);
+      }
+    });
+
+    it('keeps the class of a list it copies, at the top and past it', () => {
+      class Items<T> extends Array<T> {}
+
+      const fixture = () => ({ l: Items.from(['a', JSON.parse('{"__proto__": "x", "b": "b"}')]) });
+
+      for (const value of [fixture(), nested(WRAP, fixture())]) {
+        expect((leafOf(omitProtoKeys(value)) as any).l).toBeInstanceOf(Items);
+      }
+
+      expect((toDotNotation(fixture(), true) as any).l).toBeInstanceOf(Items);
+      expect((toDotNotation(nested(WRAP, fixture()), true))[`${'k.'.repeat(WRAP)}l`]).toBeInstanceOf(Items);
+    });
+
+    it('`maskOutputKeys` leaves an `undefined` leaf out', () => {
+      expect(maskOutputKeys({ u: undefined, a: 'a' }, new Set(), 'ns')).toStrictEqual({ a: 'a' });
+      expect(leafOf(maskOutputKeys(nested(WRAP, { u: undefined, a: 'a' }), new Set(), 'ns'))).toStrictEqual({ a: 'a' });
+    });
+  });
+
+  it('throws a TypeError on a cycle', () => {
+    const cyclic: any = { a: 'a' };
+
+    cyclic.self = cyclic;
+
+    const other: any = { b: 'b' };
+
+    other.self = other;
+
+    expect(() => mergeTranslations(cyclic, other, 'ns')).toThrow(TypeError);
+    expect(() => maskTranslations(cyclic, other)).toThrow(TypeError);
+    expect(() => maskOutputKeys(cyclic, new Set(), 'ns')).toThrow(TypeError);
+    expect(() => omitProtoKeys(cyclic)).toThrow(TypeError);
+    expect(() => toDotNotation(cyclic)).toThrow(TypeError);
+    expect(() => toDotNotation(cyclic, true)).toThrow(TypeError);
+
+    const list: any[] = ['a'];
+
+    list.push({ list });
+
+    expect(() => toDotNotation(list, true)).toThrow(TypeError);
+  });
+
+  it('checks a walk for a cycle once per doubling of its depth, however wide a level is', () => {
+    const WIDTH = 1_000;
+    const wideAt = (depth: number, leaf: string) => nested(depth, Object.fromEntries(Array.from({ length: WIDTH }, (_, index) => [`k${index}`, { a: leaf }])));
+    const NativeMap = globalThis.Map;
+    let checks = 0;
+
+    globalThis.Map = class extends NativeMap<any, any> {
+      constructor(entries?: any) {
+        super(entries);
+        checks += 1;
+      }
+    };
+
+    try {
+      // Past the depth a walk is handed over at, the level sits where a check
+      // once ran on every branch pushed from it.
+      for (const depth of [383, 511, 767, 1279]) {
+        const target = wideAt(depth, 'x');
+        const source = wideAt(depth, 'y');
+        const counted = (run: () => unknown) => {
+          checks = 0;
+          run();
+
+          return checks;
+        };
+
+        const counts = [
+          counted(() => mergeTranslations(target, source, 'ns')),
+          counted(() => maskTranslations(target, source)),
+          counted(() => maskOutputKeys(target, new Set(), 'ns')),
+          counted(() => toDotNotation(target)),
+          counted(() => toDotNotation(target, true)),
+          counted(() => omitProtoKeys(target)),
+        ];
+
+        expect(Math.max(...counts)).toBeLessThanOrEqual(Math.log2(depth) + 1);
+      }
+    } finally {
+      globalThis.Map = NativeMap;
+    }
+  });
+
+  it('walks a branch shared by two keys, and a cycle on one side only, as a tree', () => {
+    const shared = { a: 'a' };
+    const cyclic: any = { a: 'a' };
+
+    cyclic.self = cyclic;
+
+    expect(mergeTranslations({ x: shared, y: shared }, { x: { b: 'b' }, y: shared }, 'ns')).toEqual({ x: { a: 'a', b: 'b' }, y: { a: 'a' } });
+    expect(maskTranslations({ x: shared, y: shared }, { x: { a: 'b' } })).toEqual({ x: {}, y: { a: 'a' } });
+    expect(maskOutputKeys({ x: shared, y: shared }, new Set(['ns.x.a']), 'ns')).toEqual({ x: {}, y: { a: 'a' } });
+    expect(omitProtoKeys({ x: shared, y: [shared, shared] })).toEqual({ x: shared, y: [shared, shared] });
+    expect(toDotNotation({ x: shared, y: [shared, shared] }, true)).toEqual({ 'x.a': 'a', y: [{ a: 'a' }, { a: 'a' }] });
+    expect(mergeTranslations(cyclic, { self: { self: { a: 'b' } } }, 'ns').self.self.a).toBe('b');
+    expect(maskTranslations(cyclic, { self: { self: { a: 'b' } } }).self.self).not.toHaveProperty('a');
   });
 });
 

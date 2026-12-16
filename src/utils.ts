@@ -633,45 +633,6 @@ export const routePrefix = (pathname: string, routeId: string | null): string | 
 /** Whether `config.preprocess` is the built-in dot notation. */
 export const dotNotates = (preprocess: Config.T['preprocess']): boolean => typeof preprocess !== 'function' && preprocess !== 'none';
 
-export const toDotNotation: DotNotation.T = (input, preserveArrays, parentKey) => {
-  if (preserveArrays && Array.isArray(input)) {
-    return input.map((v) => toDotNotation(v, preserveArrays));
-  }
-
-  if (input && typeof input === 'object') {
-    // Mutated in place (rebuilding per key is quadratic) into a null-prototype
-    // object, then given `Object.prototype` once the last key is written — a
-    // spread would copy every key, and a literal '__proto__' key stays an own
-    // property either way instead of reaching the prototype setter.
-    const output: any = Object.create(null);
-    let hasEntries = false;
-
-    const walk = (node: any, prefix?: string) => {
-      Object.keys(node).forEach((key) => {
-        const value = node[key];
-        const outputKey = prefix ? `${prefix}.${key}` : `${key}`;
-
-        if (value && typeof value === 'object' && !(preserveArrays && Array.isArray(value))) {
-          walk(value, outputKey);
-        } else {
-          output[outputKey] = toDotNotation(value, preserveArrays);
-          hasEntries = true;
-        }
-      });
-    };
-
-    walk(input, parentKey);
-
-    if (hasEntries) {
-      return Object.setPrototypeOf(output, Object.prototype);
-    }
-
-    return null;
-  }
-
-  return input;
-};
-
 const asList = <V>(value: V | readonly V[]): readonly V[] => (Array.isArray(value) ? value : [value as V]);
 
 export const unique = <V>(values: readonly V[]): V[] => Array.from(new Set(values));
@@ -812,12 +773,275 @@ export const resolveLoaders = (
 
 const isMergeable = (value: any): boolean => !!value && typeof value === 'object' && !Array.isArray(value);
 
+// A branch of a walk over translations: `visit` settles each of its `size`
+// places in order itself or answers with the branch below it, which hands its
+// result to this one as it ends. `end` gives the branch's own result.
+interface Branch {
+  // What the walk is at, and beside it, for a walk over two trees: a cycle
+  // brings it back to the same pair.
+  readonly at: object;
+  readonly beside?: object;
+  readonly size: number;
+  visit(index: number): Branch | undefined;
+  end(): any;
+}
+
+// The depth a walk recurses to. Past it the walk keeps a stack of its own, so a
+// tree of any depth costs a bounded call stack.
+const RECURSION_DEPTH = 256;
+
+// Walks `root` and gives what it ends with.
+const walk = (root: Branch, depth = 0): any => {
+  if (depth === RECURSION_DEPTH) return walkStack(root);
+
+  for (let index = 0; index < root.size; index++) {
+    const below = root.visit(index);
+
+    if (below) walk(below, depth + 1);
+  }
+
+  return root.end();
+};
+
+const walkStack = (root: Branch): any => {
+  const stack = [root];
+  const indexes = [0];
+  let checkedTo = 1;
+
+  for (;;) {
+    const top = stack.length - 1;
+    const branch = stack[top];
+
+    if (indexes[top] < branch.size) {
+      const below = branch.visit(indexes[top]++);
+
+      if (below) {
+        stack.push(below);
+        indexes.push(0);
+
+        // A cycle brings a walk back to a pair it is at, so its stack grows
+        // without end; each time it grows to twice the depth last checked, it
+        // is checked for one.
+        if (stack.length > checkedTo) {
+          checkedTo = 2 * stack.length;
+
+          const path = new Map<object, Set<unknown>>();
+
+          stack.forEach(({ at, beside }) => {
+            const besides = path.get(at) ?? path.set(at, new Set()).get(at)!;
+
+            if (besides.has(beside)) throw new TypeError('Cannot walk translations that contain themselves.');
+
+            besides.add(beside);
+          });
+        }
+      }
+
+      continue;
+    }
+
+    stack.pop();
+    indexes.pop();
+
+    const value = branch.end();
+
+    if (!top) return value;
+  }
+};
+
+const itself = <V>(value: V): V => value;
+
+const noop = () => {};
+
+// Writes the leaves below `at` into `target.output`, which a null-prototype
+// object makes safe to write in place (rebuilding per key is quadratic): a
+// literal '__proto__' key stays an own property instead of reaching the
+// prototype setter.
+const dotBranch = (at: any, prefix: string | undefined, target: { output: any; wrote: boolean }, preserveArrays: boolean | undefined, end = noop): Branch => {
+  const keys = Object.keys(at);
+
+  return {
+    at,
+    size: keys.length,
+    visit(index) {
+      const key = keys[index];
+      const value = at[key];
+      const outputKey = prefix ? `${prefix}.${key}` : key;
+
+      if (value && typeof value === 'object') {
+        if (!preserveArrays || !Array.isArray(value)) return dotBranch(value, outputKey, target, preserveArrays);
+
+        return listBranch(value, preserveArrays, (items) => {
+          target.output[outputKey] = items;
+          target.wrote = true;
+        });
+      }
+
+      target.output[outputKey] = value;
+      target.wrote = true;
+
+      return undefined;
+    },
+    end,
+  };
+};
+
+// The output of `at` given `Object.prototype` once its last key is written,
+// `null` when none was.
+const dotRoot = (at: any, prefix: string | undefined, preserveArrays: boolean | undefined, into: (output: any) => any): Branch => {
+  const target = { output: Object.create(null), wrote: false };
+
+  return dotBranch(at, prefix, target, preserveArrays, () => into(target.wrote ? Object.setPrototypeOf(target.output, Object.prototype) : null));
+};
+
+// An empty list as long as `at`, of the class `map` would give it.
+const emptyLike = (at: any[]): any[] => {
+  if (at.constructor === Array) return new Array(at.length);
+
+  const items = at.slice(0, 0);
+
+  items.length = at.length;
+
+  return items;
+};
+
+const listBranch = (at: any[], preserveArrays: boolean, into: (items: any[]) => any): Branch => {
+  const items = emptyLike(at);
+
+  return {
+    at,
+    size: at.length,
+    visit(index) {
+      if (!(index in at)) return undefined;
+
+      const item = at[index];
+
+      if (item && typeof item === 'object') {
+        const set = (output: any) => {
+          items[index] = output;
+        };
+
+        return Array.isArray(item) ? listBranch(item, preserveArrays, set) : dotRoot(item, undefined, preserveArrays, set);
+      }
+
+      items[index] = item;
+
+      return undefined;
+    },
+    end: () => into(items),
+  };
+};
+
+// Writes the leaves below `at` into `target` as the walk of `dotBranch` does,
+// recursing until a walk takes the rest: every table goes through here.
+const dotInto = (at: any, prefix: string | undefined, target: { output: any; wrote: boolean }, preserveArrays: boolean | undefined, depth: number): void => {
+  if (depth === RECURSION_DEPTH) return walk(dotBranch(at, prefix, target, preserveArrays), depth);
+
+  for (const key of Object.keys(at)) {
+    const value = at[key];
+    const outputKey = prefix ? `${prefix}.${key}` : key;
+
+    if (value && typeof value === 'object' && !(preserveArrays && Array.isArray(value))) {
+      dotInto(value, outputKey, target, preserveArrays, depth + 1);
+    } else {
+      target.output[outputKey] = dotted(value, preserveArrays, depth + 1);
+      target.wrote = true;
+    }
+  }
+
+  return undefined;
+};
+
+const dotted = (input: any, preserveArrays: boolean | undefined, depth: number, parentKey?: string): any => {
+  if (preserveArrays && Array.isArray(input)) {
+    return depth === RECURSION_DEPTH ? walk(listBranch(input, preserveArrays, itself), depth) : input.map((item) => dotted(item, preserveArrays, depth + 1));
+  }
+
+  if (input && typeof input === 'object') {
+    const target = { output: Object.create(null), wrote: false };
+
+    dotInto(input, parentKey, target, preserveArrays, depth);
+
+    return target.wrote ? Object.setPrototypeOf(target.output, Object.prototype) : null;
+  }
+
+  return input;
+};
+
+export const toDotNotation: DotNotation.T = (input, preserveArrays, parentKey) => dotted(input, preserveArrays, 0, parentKey);
+
+// Merges `source` into a null-prototype copy of `target`, mutated in place
+// (rebuilding per key is quadratic) and given `Object.prototype` once the last
+// key is written — a literal '__proto__' key stays an own property instead of
+// reaching the prototype setter. A `source` without keys leaves `target` as it
+// is.
+const mergeBranch = (target: any, source: any, path: string, onConflict: ((path: string) => void) | undefined, into: (merged: any) => any): Branch => {
+  const output: any = Object.assign(Object.create(null), target);
+  const keys = Object.keys(source);
+
+  return {
+    at: target,
+    beside: source,
+    size: keys.length,
+    visit(index) {
+      const key = keys[index];
+      const value = read(source, key);
+
+      if (hasOwn(output, key)) {
+        const current = read(output, key);
+
+        if (isMergeable(current) && isMergeable(value)) {
+          return mergeBranch(current, value, `${path}.${key}`, onConflict, (merged) => {
+            output[key] = merged;
+          });
+        }
+
+        onConflict?.(`${path}.${key}`);
+      }
+
+      output[key] = value;
+
+      return undefined;
+    },
+    end: () => into(keys.length ? Object.setPrototypeOf(output, Object.prototype) : target),
+  };
+};
+
 // Data reaching a namespace that already holds some — route-scoped chunks of
 // one namespace, a later load, a second `addTranslations` — contributes to it
 // instead of replacing it. Plain objects merge branch by branch; anything else
 // is a leaf, and a leaf collision has no merge to perform, so the incoming
 // value is kept. Only callers for which a collision means an authoring mistake
 // pass `onConflict`.
+const merged = (target: any, source: any, path: string, onConflict: ((path: string) => void) | undefined, depth: number): any => {
+  if (depth === RECURSION_DEPTH) return walk(mergeBranch(target, source, path, onConflict, itself), depth);
+
+  const keys = Object.keys(source);
+
+  if (!keys.length) return target;
+
+  const output: any = Object.assign(Object.create(null), target);
+
+  for (const key of keys) {
+    const value = read(source, key);
+
+    if (hasOwn(output, key)) {
+      const current = read(output, key);
+
+      if (isMergeable(current) && isMergeable(value)) {
+        output[key] = merged(current, value, `${path}.${key}`, onConflict, depth + 1);
+        continue;
+      }
+
+      onConflict?.(`${path}.${key}`);
+    }
+
+    output[key] = value;
+  }
+
+  return Object.setPrototypeOf(output, Object.prototype);
+};
+
 export const mergeTranslations = (target: any, source: any, path: string, onConflict?: (path: string) => void): any => {
   if (!isMergeable(target) || !isMergeable(source)) {
     onConflict?.(path);
@@ -825,23 +1049,37 @@ export const mergeTranslations = (target: any, source: any, path: string, onConf
     return source;
   }
 
-  const keys = Object.keys(source);
+  return merged(target, source, path, onConflict, 0);
+};
 
-  if (!keys.length) {
-    return target;
-  }
+const maskBranch = (target: any, source: any, into: (masked: any) => any): Branch => {
+  const keys = Object.keys(target);
+  const entries: Array<[string, any]> = [];
 
-  // Mutated in place (rebuilding per key is quadratic) into a null-prototype
-  // copy of `target`, then given `Object.prototype` once the last key is
-  // written — a literal '__proto__' key stays an own property instead of
-  // reaching the prototype setter.
-  const output: any = Object.assign(Object.create(null), target);
+  return {
+    at: target,
+    beside: source,
+    size: keys.length,
+    visit(index) {
+      const key = keys[index];
+      const value = read(target, key);
 
-  keys.forEach((key) => {
-    output[key] = hasOwn(output, key) ? mergeTranslations(read(output, key), read(source, key), `${path}.${key}`, onConflict) : read(source, key);
-  });
+      if (!hasOwn(source, key)) {
+        entries.push([key, value]);
 
-  return Object.setPrototypeOf(output, Object.prototype);
+        return undefined;
+      }
+
+      const over = read(source, key);
+
+      return isMergeable(value) && isMergeable(over)
+        ? maskBranch(value, over, (masked) => {
+          entries.push([key, masked]);
+        })
+        : undefined;
+    },
+    end: () => into(Object.fromEntries(entries)),
+  };
 };
 
 // What of `target` still shows once `source` is merged over it: the branches
@@ -850,13 +1088,45 @@ export const mergeTranslations = (target: any, source: any, path: string, onConf
 export const maskTranslations = (target: any, source: any): any => {
   if (!isMergeable(target) || !isMergeable(source)) return undefined;
 
-  return Object.fromEntries(Object.keys(target).flatMap((key) => {
-    if (!hasOwn(source, key)) return [[key, read(target, key)]];
+  return walk(maskBranch(target, source, itself));
+};
 
-    const masked = maskTranslations(read(target, key), read(source, key));
+const walkedForOutput = (value: any, preserveArrays: boolean): boolean => (Array.isArray(value) ? !preserveArrays : isMergeable(value));
 
-    return masked === undefined ? [] : [[key, masked]];
-  }));
+// `target` as it stands once its leaves under `keys` are gone, or `undefined`
+// ones: as it is when it lost nothing, an array when it was one and lost no
+// item.
+const outputKeysBranch = (target: any, keys: ReadonlySet<string>, prefix: string, preserveArrays: boolean, into: (masked: any) => any): Branch => {
+  const ownKeys = Object.keys(target);
+  const entries: Array<readonly [string, any]> = [];
+  const keep = (key: string, masked: any) => {
+    if (masked !== undefined) entries.push([key, masked]);
+  };
+
+  return {
+    at: target,
+    size: ownKeys.length,
+    visit(index) {
+      const key = ownKeys[index];
+      const value = read(target, key);
+      const outputKey = `${prefix}.${key}`;
+
+      if (walkedForOutput(value, preserveArrays)) return outputKeysBranch(value, keys, outputKey, preserveArrays, (masked) => keep(key, masked));
+
+      keep(key, keys.has(outputKey) ? undefined : value);
+
+      return undefined;
+    },
+    end() {
+      if (entries.length === ownKeys.length) {
+        if (entries.every(([key, value]) => Object.is(value, read(target, key)))) return into(target);
+
+        if (Array.isArray(target) && entries.every(([key], index) => key === `${index}`)) return into(entries.map(([, value]) => value));
+      }
+
+      return into(Object.fromEntries(entries));
+    },
+  };
 };
 
 // What of `target`, dot-notated under `prefix`, still shows once `keys` are
@@ -867,23 +1137,9 @@ export const maskTranslations = (target: any, source: any): any => {
 // returned as it is, and an array that lost no item and holds nothing but its
 // items stays one.
 export const maskOutputKeys = (target: any, keys: ReadonlySet<string>, prefix: string, preserveArrays = false): any => {
-  const walked = Array.isArray(target) ? !preserveArrays : isMergeable(target);
+  if (!walkedForOutput(target, preserveArrays)) return keys.has(prefix) ? undefined : target;
 
-  if (!walked) return keys.has(prefix) ? undefined : target;
-
-  const entries = Object.keys(target).flatMap((key) => {
-    const masked = maskOutputKeys(read(target, key), keys, `${prefix}.${key}`, preserveArrays);
-
-    return masked === undefined ? [] : [[key, masked] as const];
-  });
-
-  if (entries.length === Object.keys(target).length) {
-    if (entries.every(([key, value]) => Object.is(value, read(target, key)))) return target;
-
-    if (Array.isArray(target) && entries.every(([key], index) => key === `${index}`)) return entries.map(([, value]) => value);
-  }
-
-  return Object.fromEntries(entries);
+  return walk(outputKeysBranch(target, keys, prefix, preserveArrays, itself));
 };
 
 const isPlainObject = (value: any): boolean => {
@@ -894,32 +1150,95 @@ const isPlainObject = (value: any): boolean => {
   return proto === Object.prototype || proto === null;
 };
 
-const holdsProtoKey = (value: any): boolean => (Array.isArray(value)
-  ? value.some(holdsProtoKey)
-  : isPlainObject(value) && Object.keys(value).some((key) => key === '__proto__' || holdsProtoKey(value[key])));
+// The branches a scan for a '__proto__' key walks into.
+const holdsKeys = (value: any): boolean => Array.isArray(value) || isPlainObject(value);
 
-const withoutProtoKeys = (value: any): any => {
+// Whether `at` holds a '__proto__' key, which `scan.found` records: once it
+// does, the walk enters no branch further.
+const protoScanBranch = (at: any, scan: { found: boolean }): Branch => {
+  const list = Array.isArray(at);
+  const keys: any = list ? at : Object.keys(at);
+
+  return {
+    at,
+    size: keys.length,
+    visit(index) {
+      if (scan.found || (list && !(index in at))) return undefined;
+
+      const key = list ? index : keys[index];
+
+      if (key === '__proto__') scan.found = true;
+
+      const value = at[key];
+
+      return !scan.found && holdsKeys(value) ? protoScanBranch(value, scan) : undefined;
+    },
+    end: () => scan.found,
+  };
+};
+
+// A snapshot scans every table, so the scan recurses as far as a walk would,
+// without a branch per level.
+const holdsProtoKey = (value: any, depth = 0): boolean => {
+  if (!holdsKeys(value)) return false;
+
+  if (depth === RECURSION_DEPTH) return walk(protoScanBranch(value, { found: false }), depth);
+
   if (Array.isArray(value)) {
-    const items = value.map(withoutProtoKeys);
+    for (let index = 0; index < value.length; index++) {
+      if (index in value && holdsProtoKey(value[index], depth + 1)) return true;
+    }
 
-    return items.some((item, i) => !Object.is(item, value[i])) ? items : value;
+    return false;
   }
 
-  if (!isPlainObject(value)) return value;
+  for (const key of Object.keys(value)) {
+    if (key === '__proto__' || holdsProtoKey(value[key], depth + 1)) return true;
+  }
 
-  const keys = Object.keys(value);
-  const entries = keys.filter((key) => key !== '__proto__').map((key) => [key, withoutProtoKeys(value[key])] as const);
+  return false;
+};
 
-  if (entries.length === keys.length && entries.every(([key, item]) => Object.is(item, value[key]))) return value;
+// `at` without its '__proto__' keys: as it is when it held none.
+const protoStripBranch = (at: any, into: (stripped: any) => any): Branch => {
+  const list = Array.isArray(at);
+  const all = list ? at : Object.keys(at);
+  const keys = list ? at : all.filter((key: string) => key !== '__proto__');
+  const items = list ? emptyLike(at) : [];
+  const entries: Array<readonly [string, any]> = [];
+  let changed = keys.length !== all.length;
 
-  return Object.fromEntries(entries);
+  const settle = (key: any, value: any) => {
+    if (!Object.is(value, at[key])) changed = true;
+
+    if (list) items[key] = value;
+    else entries.push([key, value]);
+  };
+
+  return {
+    at,
+    size: keys.length,
+    visit(index) {
+      if (list && !(index in at)) return undefined;
+
+      const key = list ? index : keys[index];
+      const value = at[key];
+
+      if (holdsKeys(value)) return protoStripBranch(value, (stripped) => settle(key, stripped));
+
+      settle(key, value);
+
+      return undefined;
+    },
+    end: () => into(changed ? (list ? items : Object.fromEntries(entries)) : at),
+  };
 };
 
 // devalue, which SvelteKit serializes load data with, refuses an object with
 // an own '__proto__' key. Branches without one are returned as they are. A
 // snapshot runs this over every table, so a scan that copies nothing decides
 // first whether there is anything to leave out.
-export const omitProtoKeys = (value: any): any => (holdsProtoKey(value) ? withoutProtoKeys(value) : value);
+export const omitProtoKeys = (value: any): any => (holdsProtoKey(value) ? walk(protoStripBranch(value, itself)) : value);
 
 const reportLoaderConflict = (path: string) => {
   logger.warn(`Conflicting translations for '${path}'. Keeping the value of the last loader.`);
