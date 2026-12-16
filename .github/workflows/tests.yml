@@ -24,6 +24,8 @@ jobs:
       test: npm run test && npm run test:dist
       lint: npm run build && npx eslint .
       typescript-6: npm run test && npm run test:dist
+      # On macOS and Windows: the shipped artifact, imported and run.
+      smoke: npx vitest run --config vitest.dist.config.ts
       # The programs `tsc` compiles: the registry and the strict options,
       # against the source and the build, and a library's emitted declarations
       # and a program reading them, against the build.
