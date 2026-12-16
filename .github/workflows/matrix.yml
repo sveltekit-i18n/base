@@ -15,7 +15,10 @@ name: Matrix
 #   the package it releases. GitHub runs at most 5 macOS jobs at once in the
 #   organization and cancels a job it cannot place, so the macOS jobs of one
 #   repository queue behind each other: one at a time per repository, and
-#   five repositories run them.
+#   five repositories run them. A caller runs them from a workflow of its own
+#   on a push (`legs: linux` in `tests.yml`, `legs: platforms` in
+#   `platforms.yml`), so a job GitHub found no runner for leaves the `Tests`
+#   badge alone, while a release still runs them in its `tests` job.
 # - TypeScript: on Ubuntu, each TypeScript major the package names a command
 #   for, installed over the lockfile's after a build with the lockfile's own.
 # - Lint.
@@ -71,6 +74,10 @@ on:
         description: 'Whether the macOS and Windows smoke tests run'
         type: boolean
         default: true
+      legs:
+        description: '`all`, `linux` (leaves the macOS and Windows smoke tests out) or `platforms` (runs them alone)'
+        type: string
+        default: all
       timeout-minutes:
         description: 'The timeout of each job'
         type: number
@@ -81,6 +88,7 @@ permissions:
 
 jobs:
   Suite:
+    if: inputs.legs != 'platforms'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
@@ -154,7 +162,7 @@ jobs:
   Platforms:
     # `github` is the caller's event, so a pull request of any caller leaves
     # them out.
-    if: inputs.platforms && github.event_name != 'pull_request'
+    if: inputs.platforms && inputs.legs != 'linux' && github.event_name != 'pull_request'
     runs-on: ${{ matrix.os == 'macOS' && 'macos-latest' || 'windows-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # A group is the repository's, so this queues the macOS jobs of every
@@ -210,7 +218,7 @@ jobs:
   # The build runs on the lockfile's: TypeScript 7 ships no compiler API, so
   # its command runs only what calls the `tsc` binary.
   TypeScript:
-    if: inputs.typescript-6 != '' || inputs.typescript-7 != ''
+    if: inputs.legs != 'platforms' && (inputs.typescript-6 != '' || inputs.typescript-7 != '')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
@@ -258,6 +266,7 @@ jobs:
         run: ${{ matrix.typescript == '6' && inputs.typescript-6 || inputs.typescript-7 }}
 
   Lint:
+    if: inputs.legs != 'platforms'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     defaults:
