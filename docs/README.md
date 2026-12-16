@@ -1575,14 +1575,18 @@ const minimal = (i18n) => ({
   — adds a `T` component that renders the [Slate](https://docs.slatejs.org)
   rich-text documents a catalogue holds, as a headless CMS such as Strapi
   delivers them, as elements and Svelte components, with no `{@html}`.
-- [`@sveltekit-i18n/extension-portable-text`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-portable-text),
-  [`@sveltekit-i18n/extension-prosemirror`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-prosemirror)
-  and
-  [`@sveltekit-i18n/extension-contentful`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-contentful)
-  — each adds a `T` component that renders the rich-text documents of its
-  format the same way: [Portable Text](https://www.portabletext.org), as
-  Sanity delivers it, ProseMirror and Tiptap JSON, as Storyblok delivers it,
-  and Contentful's rich text.
+- [`@sveltekit-i18n/extension-portable-text`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-portable-text)
+  — adds a `T` component that renders the
+  [Portable Text](https://www.portabletext.org) documents a catalogue holds,
+  as Sanity delivers them, as elements and Svelte components, with no
+  `{@html}`.
+- [`@sveltekit-i18n/extension-prosemirror`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-prosemirror)
+  — adds a `T` component that renders the ProseMirror documents a catalogue
+  holds, the JSON Tiptap returns and the rich text Storyblok delivers, as
+  elements and Svelte components, with no `{@html}`.
+- [`@sveltekit-i18n/extension-contentful`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-contentful)
+  — adds a `T` component that renders the Contentful Rich Text documents a
+  catalogue holds as elements and Svelte components, with no `{@html}`.
 - [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access)
   — keys as members of `t`: `i18n.t.home.title()` beside
   `i18n.t('home.title')`, typed from the [`schema`](#schema).
