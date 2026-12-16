@@ -300,7 +300,7 @@ With `defineI18n()`, a key takes its place in the visitor's own order of prefere
 
 ### `initLocale`
 
-**Deprecated** in favour of [`defaultLocale`](#defaultlocale). The initial locale, used when nothing else decides:
+**Deprecated** in favour of [`defaultLocale`](#defaultlocale), and a config that states it logs a deprecation at `warn`, once per config ([Upgrading from 3.5](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#upgrading-from-35)). The initial locale, used when nothing else decides:
 
 ```javascript
 initLocale: 'en'

@@ -732,6 +732,26 @@ const withIds = (loaders: Array<Omit<Loader.Resolved, 'id'>>): Loader.Resolved[]
   });
 };
 
+// A config is read again by `loadConfig()`, an instance may be built per
+// request from one, and a wrapper (sveltekit-i18n) hands the core a copy of it
+// on every call, so the deprecated `initLocale` is reported once per config,
+// told by what it loads: its `loaders` list, its `translations` without one,
+// and the config object itself without either. Each survives a spread.
+const reportedInitLocales = new WeakSet<object>();
+
+/** Reports at `warn` that `config` states the deprecated `initLocale`, once per config. */
+export const reportInitLocale = (config: { initLocale?: unknown; loaders?: unknown; translations?: unknown }): void => {
+  if (config.initLocale === undefined) return;
+
+  const { loaders, translations } = config;
+  const identity = [loaders, translations].find((value): value is object => typeof value === 'object' && value !== null) ?? config;
+
+  if (reportedInitLocales.has(identity)) return;
+
+  reportedInitLocales.add(identity);
+  logger.warn("'initLocale' is deprecated. State 'defaultLocale' instead; without '/kit', also call 'loadTranslations(locale)'.");
+};
+
 // Loader properties are consumer code — an accessor may throw. Materialized
 // once at the config boundary, so a single unreadable loader costs only itself
 // instead of taking down every locale-keyed read downstream. Everything a

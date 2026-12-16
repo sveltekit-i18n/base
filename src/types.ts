@@ -116,7 +116,7 @@ export namespace Config {
     /**
      * The initial locale. With `new I18n(config)`, the constructor loads it right away – leave it out of a config whose instance you `hydrate()` by hand, since its load starts before the hand-off can be applied. With `defineI18n()` from `/kit` it loads nothing: in a config without `defaultLocale`, it is the locale a visitor gets when neither `preferredLocale` nor what the visitor's browser asks for (`Accept-Language`, or `navigator.languages` without a server `load`) names a locale the config serves, and without it, or when it matches no locale served, `fallbackLocale` and then the first locale served take that role.
      *
-     * @deprecated State `defaultLocale` instead: it selects the same locale with `/kit` and without it, in place of `fallbackLocale`, and loads nothing. Without `/kit`, start the first load yourself: `i18n.loadTranslations(locale)`, which is the load the constructor started, or the `loadTranslations(locale, route)` your `load` calls.
+     * @deprecated State `defaultLocale` instead: it selects the same locale with `/kit` and without it, in place of `fallbackLocale`, and loads nothing. Without `/kit`, start the first load yourself: `i18n.loadTranslations(locale)`, which is the load the constructor started, or the `loadTranslations(locale, route)` your `load` calls. A config that states it is reported at `warn`, once per config: a copy that keeps its `loaders` (or, without them, its `translations`) is the same config.
      */
     initLocale?: InitLocale;
     /**

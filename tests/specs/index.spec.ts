@@ -1205,7 +1205,6 @@ describe('i18n instance', () => {
     const instance = new i18n({
       parser: valueParser,
       log: { level: 'warn', logger: { error: () => {}, warn: warnSpy, debug: () => {} } },
-      initLocale: 'en',
       loaders: [
         { namespace: 'common', locale: 'en', loader: async () => ({ menu: { home: 'Home' } }) },
       ],
@@ -11416,6 +11415,51 @@ describe('utils', () => {
     }
 
     expect(captured.warn.filter(({ message }) => message.includes("uses 'key'"))).toHaveLength(1);
+  });
+  it('reports a stated `initLocale` once per config, however often it is read, a copy of it included', () => {
+    const warnings: string[] = [];
+    const log = { logger: { error: () => {}, warn: (message: string) => { warnings.push(message); }, debug: () => {} } };
+    const loaders = [{ namespace: 'common', locale: 'en', loader: async () => ({}) }];
+    const config = { parser, log, loaders, initLocale: 'en' };
+    // A wrapper of sveltekit-i18n's shape hands the core a copy of the config on every call.
+    const wrap = (stated: Record<string, any>) => ({ ...stated, parser });
+    const deprecations = () => warnings.filter((message) => message.includes("'initLocale' is deprecated"));
+
+    const instance = new i18n(wrap(config));
+
+    expect(deprecations()).toHaveLength(1);
+    expect(deprecations()[0]).toContain("'defaultLocale'");
+
+    new i18n(wrap(config));
+    new i18n(config);
+    void instance.loadConfig(wrap(config));
+    void instance.loadConfig(config);
+
+    expect(deprecations()).toHaveLength(1);
+
+    void instance.loadConfig(wrap({ ...config, loaders: [...loaders] }));
+
+    expect(deprecations()).toHaveLength(2);
+
+    const seeded = { parser, log, translations: { en: { a: 'A' } }, initLocale: 'en' };
+
+    new i18n(wrap(seeded));
+    new i18n(wrap(seeded));
+
+    expect(deprecations()).toHaveLength(3);
+
+    new i18n({ parser, log, defaultLocale: 'en' });
+    void instance.loadConfig({ parser, log, initLocale: undefined });
+
+    expect(deprecations()).toHaveLength(3);
+  });
+  it('reports a stated `initLocale` through the config\'s logger, at its level, and with a logger that has no `warn`', () => {
+    const warn = vi.fn();
+
+    new i18n({ parser, initLocale: 'en', log: { level: 'error', logger: { error: () => {}, warn, debug: () => {} } } });
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(() => new i18n({ parser, initLocale: 'en', log: { logger: { error: () => {} } as any } })).not.toThrow();
   });
   it('`resolveLoaders` keeps `cache: false`, and reports and drops any other `cache`', () => {
     const { captured, restore } = captureLogs();
