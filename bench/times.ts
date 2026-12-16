@@ -9,6 +9,10 @@ const record = collect(import.meta.filename);
 const KEYS = 10_000;
 const TIMEOUT = 600_000;
 
+const gc = (globalThis as { gc?: () => void }).gc;
+
+if (!gc) throw new Error('The time rows need --expose-gc.');
+
 const loaded = async (keys = KEYS) => {
   const data = table(keys, 'namespaces');
   const i18n = new I18n({ parser, log, fallbackLocale: 'cs', loaders: loaders(data, ['en', 'cs']), translations: { cs: { only: { key: 'v' } } } });
@@ -119,6 +123,46 @@ it('a delivery into a namespace other loaders fill', async () => {
 
     record(`a namespace delivered again, filled by ${count} loader${count === 1 ? '' : 's'} (beside ${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => i18n.loadTranslations('en', '/'), {
       setup: () => i18n.invalidate('en', 'shared'),
+    }));
+  }
+}, TIMEOUT);
+
+it('nested, listed and deep tables', async () => {
+  const LEVELS = 1_000;
+  const deep = (leaf: Record<string, string>) => {
+    let value: any = leaf;
+
+    for (let i = 0; i < LEVELS; i += 1) value = { k: value };
+
+    return value;
+  };
+  const tables = {
+    [`${n(KEYS)} nested keys`]: { preprocess: 'none', data: table(KEYS, 'nested').n },
+    [`${n(KEYS)} keys in lists`]: {
+      preprocess: 'preserveArrays',
+      data: Array.from({ length: KEYS / 2 }, (_, i) => ({ k: `v${i}`, l: [`a${i}`] })),
+    },
+    [`a branch ${n(LEVELS)} levels deep`]: { preprocess: 'full', data: deep({ a: 'a', b: 'b' }) },
+  } as const;
+
+  for (const [name, { preprocess, data }] of Object.entries(tables)) {
+    const config = { parser, log, preprocess, loaders: [{ locale: 'en', namespace: 'n', loader: async () => data }] };
+    let i18n = new I18n(config);
+
+    await i18n.loadTranslations('en', '/');
+
+    expect(Object.keys(i18n.snapshot().en)).toEqual(['n']);
+    record(`snapshot(), preprocess '${preprocess}' (${name})`, 'time', 'ms', time(() => i18n.snapshot()));
+
+    // A seed over the delivery masks it and merges into the namespace.
+    record(`addTranslations, a seed over the delivery, preprocess '${preprocess}' (${name})`, 'time', 'ms', await timeAsync(async () => {
+      i18n.addTranslations({ en: { n: data } });
+    }, {
+      setup: async () => {
+        i18n = new I18n(config);
+        await i18n.loadTranslations('en', '/');
+        gc();
+      },
     }));
   }
 }, TIMEOUT);
