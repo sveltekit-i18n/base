@@ -200,13 +200,15 @@ export namespace Config {
      */
     basePath?: string;
     /**
-     * Time in milliseconds the loaded translations stay fresh for. Once a locale's translations are older, the next activating load trigger (`setLocale()`, `setRoute()`, `loadTranslations()`) or `preload()` runs its loaders again; a warm load – `loadTranslations(…, { activate: false })` or `loadNamespace()` – fills the tables without evaluating the window, and a call handed a `preload()`'s token leaves it to that preload. By default, loaded translations never expire – call `invalidate()` (or set a finite `cache`) when your translation source can change at runtime, e.g. a CMS. A loader with `cache: false` is outside the window.
+     * Time in milliseconds the loaded translations stay fresh for. Once a locale's translations are older, the next activating load trigger (`setLocale()`, `setRoute()`, `loadTranslations()`) or `preload()` runs its loaders again; a warm load – `loadTranslations(…, { activate: false })` or `loadNamespace()` – fills the tables without evaluating the window, and a call handed a `preload()`'s token leaves it to that preload. By default, loaded translations never expire – call `invalidate()` (or set a finite `cache`) when your translation source can change at runtime, e.g. a CMS. A loader that states a `cache` of its own is outside the window.
+     *
+     * Set to `false` when every source caches for itself: each loader that states no `cache` of its own then behaves as one with `cache: false` – see `Loader.LoaderModule['cache']`.
      *
      * @default Number.POSITIVE_INFINITY
      *
-     * @tip Set to `0` to treat translations as always stale (refetch on every activating load trigger).
+     * @tip Set to `0` to treat translations as always stale (refetch on every activating load trigger). That is not `false`: translations still take part in the core's bookkeeping – a warm load fetches them once, and the first activating trigger after `hydrate()` fetches them again, where `false` holds a loader back for the pass the hand-off arrived with.
      */
-    cache?: number;
+    cache?: number | false;
     /**
      * Extensions the constructed instance is piped through, left to right.
      * Each extension receives the surface produced so far — the raw `I18n`
@@ -414,9 +416,11 @@ export namespace Loader {
     */
     routes?: readonly Route[];
     /**
-    * Set to `false` when the loader's source does the caching – a SvelteKit remote `query`, an SWR layer, an HTTP cache. The core then keeps no freshness of its own for it: it runs on every load trigger that selects it – unless a fetch of it for the same params and route is in flight, which it shares – its data is applied each time like any refetch, and `config.cache` does not apply to it – refreshing the source is the app's business. A call handed a `preload()`'s token shows what the preload fetched instead of running it again; what the preload shared from a fetch already in flight is shown, then fetched again. Data hydrated from a snapshot still holds it back for the pass it arrived with, until an activating trigger asks for another locale or route, or a `preload()` runs; `invalidate()` ends that hand-off and discards a fetch of it in flight. Only `false` is accepted.
+    * Set to `false` when the loader's source does the caching – a SvelteKit remote `query`, an SWR layer, an HTTP cache. The core then keeps no freshness of its own for it: it runs on every load trigger that selects it – unless a fetch of it for the same params and route is in flight, which it shares – its data is applied each time like any refetch, and `config.cache` does not apply to it – refreshing the source is the app's business. A call handed a `preload()`'s token shows what the preload fetched instead of running it again; what the preload shared from a fetch already in flight is shown, then fetched again. Data hydrated from a snapshot still holds it back for the pass it arrived with, until an activating trigger asks for another locale or route, or a `preload()` runs; `invalidate()` ends that hand-off and discards a fetch of it in flight.
+    *
+    * A number is this loader's own freshness window in milliseconds, in place of `config.cache`, whatever that is – `false` included. It works as the config's does, for this loader alone: it opens with the loader's first data, and once it elapsed, the next activating load trigger or `preload()` of its locale – or of a locale it is a fallback of – runs the loader again. `Infinity` keeps the loader's data for good under a finite `config.cache`; `0` – or a negative number – refetches on every activating trigger, which is not `false` (see `config.cache`). Anything but a number or `false` is reported and ignored.
     */
-    cache?: false;
+    cache?: number | false;
   };
 
   /**
