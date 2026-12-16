@@ -514,7 +514,7 @@ the loader as `params`, and the loader runs again whenever the params change:
   for other params is kept aside, one set per loader, as a router keeps one
   preload: the trigger that asks for those params applies it instead of
   fetching it again. It counts towards its locale's [`cache`](#cache)
-  window, and `invalidate()` drops it — even while a trigger is about to apply
+  window, or its loader's own, and `invalidate()` drops it — even while a trigger is about to apply
   it, which then fetches it again. A loader the current route does not select
   is asked for no params: data a load of another route delivers for it lands
   only while it replaces nothing, and what
@@ -571,9 +571,13 @@ major.
 
 ##### `cache` (optional)
 
-**Type:** `false`
+**Type:** `number` (milliseconds) | `false`
 
-Set when the loader's source does the caching itself — a SvelteKit remote
+A number is the loader's [own freshness window](#a-window-per-loader), in place
+of the config's [`cache`](#cache). A negative number is stale at every
+activating trigger, as `0` is.
+
+Set to `false` when the loader's source does the caching itself — a SvelteKit remote
 `query`, an SWR layer, an HTTP cache. Without it, a loader that answers from its
 own cache after [`invalidate()`](#invalidatelocale-namespace) hands back the same
 stale table, and the core stamps it fresh anyway.
@@ -602,7 +606,9 @@ For such a loader the core keeps no freshness of its own:
   started before the navigation was requested.
 - Its data is applied each time it delivers, like any refetch.
 - It starts no [`cache`](#cache) window, and the config's `cache` does not apply
-  to it: an expiry neither runs it again nor discards what it is fetching.
+  to it: an expiry neither runs it again nor discards what it is fetching. It
+  parks nothing either: data it delivers for route params no trigger asked for
+  yet is not kept for the trigger that does.
 - Refreshing the source is the app's business (`query.refresh()`); the next
   trigger picks the new data up.
   [`invalidate()`](#invalidatelocale-namespace) still covers it: the call ends
@@ -615,7 +621,10 @@ For such a loader the core keeps no freshness of its own:
   [`preload()`](#preloadlocale-route) runs — so a server-rendered page does not
   refetch right after hydration.
 
-Only `false` is accepted; any other value is reported and ignored.
+The config's [`cache: false`](#no-caching-by-the-core) does this for every
+loader that states no `cache` of its own.
+
+Only a number or `false` is accepted; any other value is reported and ignored.
 
 **Loader descriptors are read once.** `locale`, `namespace`, `loader`, `routes`
 and `cache` are captured when the config is applied, so a property implemented as a getter
@@ -1419,7 +1428,7 @@ what an extension has in hand when it types its own output.
 
 ### `cache`
 
-**Type:** `number` (milliseconds)  
+**Type:** `number` (milliseconds) | `false`  
 **Default:** `Number.POSITIVE_INFINITY` (never expires)
 
 How long loaded translations stay fresh. Once a locale's translations are
@@ -1436,7 +1445,7 @@ preload, which judged freshness when the navigation was requested.
 
 ```javascript
 const config = {
-  // cache: Number.POSITIVE_INFINITY — each loader (but one with `cache: false`) runs once per locale and route params
+  // cache: Number.POSITIVE_INFINITY — each loader (but one with a `cache` of its own) runs once per locale and route params
 };
 ```
 
@@ -1464,6 +1473,8 @@ const config = {
 };
 ```
 
+A negative number does the same.
+
 **How it works:**
 
 ```
@@ -1473,7 +1484,8 @@ Locale's translations older than `cache`? → drop its loaded state
    ↓
 Loaders not marked as loaded run again
    ↓
-Each loader's fresh data replaces what it delivered before; freshness is stamped per locale
+Each loader's fresh data replaces what it delivered before; freshness is stamped per locale,
+or per loader for one with a window of its own
 ```
 
 **Expiry refreshes, it never removes by itself.** What is displayed stays until
@@ -1488,8 +1500,69 @@ translations" action), keep the infinite default and call
 [`invalidate()`](#invalidatelocale-namespace) instead — expiry and manual invalidation
 compose.
 
-A loader with [`cache: false`](#cache-optional) starts no window and is not
-covered by one: its source does the caching.
+#### A window per loader
+
+A loader may state a [`cache`](#cache-optional) of its own, which then applies
+to it in place of the config's, whatever the config's is:
+
+```javascript
+const config = {
+  cache: 3600000,
+  loaders: [
+    { locale: 'en', namespace: 'common', loader: common },                    // the config's hour
+    { locale: 'en', namespace: 'prices', cache: 60000, loader: prices },      // a minute
+    { locale: 'en', namespace: 'legal', cache: Infinity, loader: legal },     // once
+    { locale: 'en', namespace: 'editor', cache: false, loader: editor },      // its source caches
+  ],
+};
+```
+
+A loader's window works as the config's does, for that loader alone. It opens
+with the first data the loader delivers (or [`hydrate()`](#hydrateenvelope)
+hands over) and is not extended by a later delivery for other route params.
+Once it elapsed, the next activating load trigger or
+[`preload()`](#preloadlocale-route) of the loader's locale, or of a locale it
+is a fallback of, runs the loader again, and its fresh data opens a new window.
+[`invalidate()`](#invalidatelocale-namespace) ends it early. Such a loader
+neither starts its locale's window nor is run again when that one elapses,
+with two exceptions, both after a plain hand-off (`hydrate()` of an envelope
+without `records`), whose record names a namespace rather than a loader: a
+namespace that such a loader shares with a loader under the config's window is
+fetched again when either window elapses, and a namespace that two loaders of
+their own windows share (`cache: 1000` and `cache: 5000`) is fetched again by
+both when the shorter one elapses. Either way, a loader may run early, never
+late.
+
+#### No caching by the core
+
+```javascript
+const config = {
+  cache: false,  // every source caches for itself
+};
+```
+
+With `cache: false`, every loader that states no `cache` of its own behaves as
+a loader with [`cache: false`](#cache-optional) does: it runs on every load
+trigger that selects it, warm ones included, and no window is kept for it. A
+loader that states a number keeps its own window.
+
+`cache: 0` is not `cache: false`. Both fetch again on every activating trigger,
+and differ in everything else:
+
+| | `cache: 0` | `cache: false` |
+|---|---|---|
+| A warm load, [`loadNamespace()`](#loadnamespacenamespace-locale) | fetches once: it does not evaluate the window | runs the loader each time, on its routes |
+| Right after [`hydrate()`](#hydrateenvelope) | the first activating trigger fetches again | held back for the pass the hand-off arrived with |
+| A delivery for route params nobody asked for yet | kept, yet stale: the trigger that asks for them runs the loader again, unless it is handed the token of the [`preload()`](#preloadlocale-route) that fetched it | not kept: that trigger runs the loader |
+| [`preload()`](#preloadlocale-route) and the call handed its token | one fetch | one fetch |
+| What decides freshness | the core: always stale | the loader's source |
+
+So `0` suits a source without a cache of its own that must be read on every
+navigation, and `false` a source that caches, which a server-rendered page
+then does not read a second time while it hydrates. With
+[`defineI18n()`](#sveltekit), a page render reads a `cache: 0` loader twice on
+the server: the universal `load` takes over the instance the server `load`
+loaded, and its own activating load finds that loader stale.
 
 **Use Cases:**
 - **Static translation files:** Keep the default — nothing ever refetches needlessly
@@ -2309,7 +2382,8 @@ The client loads those itself.
 The data is **pre-preprocess** — the [`rawTranslations`](#translations--rawtranslations)
 shape — so the receiving instance applies its own `config.preprocess`.
 Freshness is not transferred either: the [`cache`](#cache) window of a hydrated
-locale starts when the client receives the data, not when the server loaded it.
+locale starts when the client receives the data, not when the server loaded it,
+and so does a loader's [own](#a-window-per-loader).
 Data no caching loader feeds — seeded data, a namespace only
 [`cache: false`](#cache-optional) loaders feed — starts none.
 
@@ -2437,7 +2511,9 @@ serves: the call it is handed to loads as it would without one.
 
 A namespace invalidation leaves the locale's [`cache`](#cache) window where it
 was: the refetched namespace expires together with the rest of the locale, so
-no table outlives the window.
+no table outlives the window. The [window of a loader's own](#a-window-per-loader)
+ends with any invalidation that covers the loader, and its refetch opens a new
+one.
 
 Works independently of `config.cache`: with the default infinite cache it is
 the way to pick up runtime content changes; with a finite cache it forces a
@@ -4516,6 +4592,19 @@ and at most once per page load in the browser, where a page hydrated from a
 server `load` reports nothing. It behaves as it did. To silence it, state
 [`defaultLocale`](#defaultlocale) instead, as the
 [3.4 upgrade notes](#deprecated) describe.
+
+**A loader's `cache` takes a number.** 3.5 accepted `false` alone, and reported
+and ignored a number; 3.6 reads it as the loader's
+[own window](#a-window-per-loader). `Loader.LoaderModule['cache']` and
+`Loader.Resolved['cache']`, what
+[`resolveLoaders()`](#resolveloadersloaders-sanitizelocales) returns, are typed
+`number | false`, so code that narrowed the property to `false` by
+`cache !== undefined` has to compare with `false`.
+
+**The config's `cache` takes `false`.** `Config.T['cache']` is typed
+`number | false`. JavaScript that passed `false` got `0` in 3.5, a window that
+is always stale; 3.6 reads it as [no caching by the core](#no-caching-by-the-core),
+which differs from `0` as that section lists.
 
 ---
 

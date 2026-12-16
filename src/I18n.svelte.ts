@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -106,6 +106,127 @@ type InflightLoad = {
  */
 const isNamespaceKey = (key: string, namespace: Loader.Key) => typeof namespace === 'string' && (key === namespace || key.startsWith(`${namespace}.`));
 
+/**
+ * The namespaces of `loaders` that `data` holds part of, as `isNamespaceKey`
+ * reads a key: each key is read up to as many segments as the longest of
+ * them, so the walk is bounded by the keys and the config, never by a key's
+ * depth. `first` stops at the first namespace found.
+ */
+const namespacesIn = (data: object | null | undefined, loaders: readonly Loader.Resolved[], first = false) => {
+  const wanted = new Set<string>();
+  const found = new Set<string>();
+  let depth = 0;
+
+  for (const { namespace } of loaders) {
+    if (typeof namespace !== 'string') continue;
+
+    wanted.add(namespace);
+
+    let segments = 1;
+
+    for (let dot = namespace.indexOf('.'); dot !== -1; dot = namespace.indexOf('.', dot + 1)) segments += 1;
+
+    depth = Math.max(depth, segments);
+  }
+
+  if (!depth) return found;
+
+  for (const key of Object.keys(data ?? {})) {
+    for (let segments = 0, end = -1; segments < depth; segments += 1) {
+      end = key.indexOf('.', end + 1);
+
+      const prefix = end === -1 ? key : key.slice(0, end);
+
+      if (wanted.has(prefix)) {
+        found.add(prefix);
+
+        if (first || found.size === wanted.size) return found;
+      }
+
+      if (end === -1) break;
+    }
+  }
+
+  return found;
+};
+
+const localeGroups = new WeakMap<readonly Loader.Resolved[], Map<Config.Locale, Loader.Resolved[]>>();
+
+/** The loaders of each locale, grouped once per list of loaders. */
+const byLocale = (loaders: readonly Loader.Resolved[]) => {
+  let groups = localeGroups.get(loaders);
+
+  if (!groups) {
+    groups = new Map();
+
+    for (const loader of loaders) {
+      const group = groups.get(loader.locale);
+
+      if (group) group.push(loader);
+      else groups.set(loader.locale, [loader]);
+    }
+
+    localeGroups.set(loaders, groups);
+  }
+
+  return groups;
+};
+
+/**
+ * What plain hand-off data names: the locales it holds a namespace for that a
+ * loader under the config's window feeds, and, read once per locale on first
+ * use, whether it names the namespace of a loader with a `cache` of its own.
+ */
+const handOffNames = (translations: Translations.SerializedTranslations, loaders: readonly Loader.Resolved[]) => {
+  const groups = byLocale(loaders);
+  const own = new Map<Config.Locale, Set<string>>();
+
+  // A key as `Object.keys` lists one: an array's `length` is none.
+  const holds = (data: object | null | undefined, namespace: Loader.Key) => typeof namespace === 'string'
+    && data != null && Object.prototype.propertyIsEnumerable.call(data, namespace);
+
+  // The first key of a hand-off is a namespace's as a rule, and a nested
+  // hand-off holds a namespace as a key, so the loaders are asked of both as
+  // they are gathered, which stops at the first that feeds the data.
+  const windowed = (locale: Config.Locale) => {
+    const data = read<object>(translations, locale);
+    const [first] = Object.keys(data ?? {});
+    const gathered: Loader.Resolved[] = [];
+
+    for (const loader of groups.get(locale) ?? []) {
+      if (loader.cache !== undefined) continue;
+      if (first !== undefined && isNamespaceKey(first, loader.namespace)) return true;
+      if (holds(data, loader.namespace)) return true;
+
+      gathered.push(loader);
+    }
+
+    return namespacesIn(data, gathered, true).size > 0;
+  };
+
+  return {
+    windowed: Object.keys(translations).filter(windowed),
+    named: (loader: Loader.Resolved) => {
+      const data = read<object>(translations, loader.locale);
+
+      if (typeof loader.namespace !== 'string' || data == null) return false;
+      if (holds(data, loader.namespace)) return true;
+
+      let found = own.get(loader.locale);
+
+      if (!found) {
+        found = namespacesIn(data, (groups.get(loader.locale) ?? []).filter(({ cache }) => cache !== undefined));
+        own.set(loader.locale, found);
+      }
+
+      return found.has(loader.namespace);
+    },
+  };
+};
+
+/** The locales of loaders whose `cache` is a number, gathered as the config is read. */
+const windowedLocales = new WeakMap<readonly Loader.Resolved[], Set<Config.Locale>>();
+
 /** What the log says of a load of `locale` on `route` whose data could not be applied. */
 const loadFailure = (locale: Config.Locale, route: string | undefined) => `Failed to load translations for '${locale}' locale${route ? ` and '${route}' route` : ''}.`;
 
@@ -204,6 +325,13 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /** When each locale first received data — drives the `cache` expiry. */
   #loadedAt: Translations.LocaleIndexed<number> = Object.create(null);
+
+  /**
+   * The same for each loader with a `cache` window of its own, which its
+   * locale's does not cover. Built with the first such stamp, so an instance
+   * without such a loader holds none.
+   */
+  #loaderLoadedAt: Map<Loader.Resolved, number> | undefined;
 
   /**
    * Loads in flight, each under the key of what its trigger selected; a
@@ -374,7 +502,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const sanitizedDefaultLocale = sanitizeSelection(defaultLocale, sanitize);
     const sanitizedFallbackLocale = sanitizeSelection(fallbackLocale, sanitize, true);
 
-    const loaders = resolveLoaders(rest.loaders, rest.sanitizeLocales);
+    const loaders = cachedBy(resolveLoaders(rest.loaders, rest.sanitizeLocales), rest.cache);
 
     logger.debug('Setting config.');
 
@@ -387,17 +515,23 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       loaders,
     };
 
+    const windowed = new Set<Config.Locale>();
+
     // Report-only: the loader still runs, but `.` is the dot-notation
     // separator, so a dotted namespace collides with the flattened one.
     // `String` rather than a template literal — interpolating a Symbol throws,
     // and a config-time report must not abort the rest of the config load.
-    loaders.forEach(({ namespace }) => {
+    loaders.forEach(({ namespace, locale, cache }) => {
+      if (typeof cache === 'number') windowed.add(locale);
+
       const name = namespace == null ? '' : String(namespace);
 
       if (name.includes('.')) {
         logger.error(`Invalid '${name}' loader namespace. It shouldn't include the '.' character.`);
       }
     });
+
+    windowedLocales.set(loaders, windowed);
 
     // A reconfiguration can swap loaders or cache policy — bookkeeping from
     // the previous config must not suppress the new loaders.
@@ -641,8 +775,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /**
    * Drops the bookkeeping `invalidate()` names and severs its loaders in
-   * flight. `config.cache` does not cover a loader with `cache: false`, so
-   * expiry leaves it alone.
+   * flight. `config.cache` covers no loader with a `cache` of its own, so the
+   * expiry of a locale leaves those alone, and the plain hand-off's record of
+   * a namespace only they load.
    */
   #invalidate(sanitized: Config.Locale | undefined, namespace?: Loader.Key, { expiry = false } = {}): void {
     if (!expiry) this.#epoch += 1;
@@ -650,8 +785,13 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const locales = sanitized === undefined ? Object.keys(this.#namespaceRecords) : [sanitized];
 
     locales.forEach((recorded) => {
-      if (namespace === undefined) delete this.#namespaceRecords[recorded];
-      else this.#namespaceRecords[recorded] = (read<Loader.Key[]>(this.#namespaceRecords, recorded) || []).filter((name) => name !== namespace);
+      const kept = expiry ? this.#ownWindowed(recorded) : undefined;
+
+      if (namespace === undefined && !kept?.size) delete this.#namespaceRecords[recorded];
+      else {
+        this.#namespaceRecords[recorded] = (read<Loader.Key[]>(this.#namespaceRecords, recorded) || [])
+          .filter((name) => (kept ? kept.has(name) : name !== namespace));
+      }
     });
 
     if (namespace === undefined) {
@@ -659,20 +799,62 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       else delete this.#loadedAt[sanitized];
     }
 
-    const covers = (loader: Loader.Resolved) => !(expiry && loader.cache === false)
+    this.#forget((loader) => !(expiry && loader.cache !== undefined)
       && (sanitized === undefined || loader.locale === sanitized)
-      && (namespace === undefined || loader.namespace === namespace);
+      && (namespace === undefined || loader.namespace === namespace));
+  }
 
-    this.#loaderRecords.forEach((_, loader) => {
-      if (covers(loader)) this.#loaderRecords.delete(loader);
+  /**
+   * The namespaces of `locale` only loaders with a `cache` of their own load,
+   * one of them a number: the expiry of the locale leaves those alone.
+   * Linear in the loaders, and none read when no loader of the locale has a
+   * window of its own: a filter per namespace would be quadratic.
+   */
+  #ownWindowed(locale: Config.Locale): Set<Loader.Key> {
+    const { loaders = noLoaders } = this.#config ?? {};
+    const windowed = new Set<Loader.Key>();
+
+    if (!windowedLocales.get(loaders)?.has(locale)) return windowed;
+
+    loaders.forEach(({ locale: own, namespace, cache }) => {
+      if (own === locale && typeof cache === 'number') windowed.add(namespace);
     });
 
-    this.#handedOff.forEach((_, loader) => {
-      if (covers(loader)) this.#handedOff.delete(loader);
+    loaders.forEach(({ locale: own, namespace, cache }) => {
+      if (own === locale && cache === undefined) windowed.delete(namespace);
     });
 
-    this.#parked.forEach((_, loader) => {
-      if (covers(loader)) this.#parked.delete(loader);
+    return windowed;
+  }
+
+  /**
+   * Ends the `cache` windows of loaders that have one of their own, as the
+   * expiry of a locale ends the others', all in one pass.
+   */
+  #expire(expired: Set<Loader.Resolved>): void {
+    const names = new Map<Config.Locale, Set<Loader.Key>>();
+
+    expired.forEach(({ locale, namespace }) => {
+      logger.debug(`'${String(namespace)}' translations of '${locale}' expired. Its loader will run again.`);
+
+      const dropped = names.get(locale);
+
+      if (dropped) dropped.add(namespace);
+      else names.set(locale, new Set([namespace]));
+    });
+
+    names.forEach((dropped, locale) => {
+      this.#namespaceRecords[locale] = (read<Loader.Key[]>(this.#namespaceRecords, locale) || []).filter((name) => !dropped.has(name));
+    });
+    this.#forget((loader) => expired.has(loader));
+  }
+
+  /** Drops what is kept of the loaders `covers` names and severs them in flight. */
+  #forget(covers: (loader: Loader.Resolved) => boolean): void {
+    [this.#loaderRecords, this.#handedOff, this.#parked, this.#loaderLoadedAt].forEach((kept: Map<Loader.Resolved, unknown> | undefined) => {
+      kept?.forEach((_, loader) => {
+        if (covers(loader)) kept.delete(loader);
+      });
     });
 
     // Applying their pre-invalidation data would resurrect the bookkeeping
@@ -1091,7 +1273,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     this.#rawTranslations = merged.raw;
     this.#translations = translations;
-    this.#stamp(deliveries.filter(({ loader }) => loader.cache !== false).map(({ loader }) => loader.locale));
+    this.#stamp(deliveries.map(({ loader }) => loader));
   }
 
   /**
@@ -1152,8 +1334,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   #hydratePlain(translations: Translations.SerializedTranslations): void {
     const { loaders = [] } = this.#config ?? {};
 
-    const served = loaders.filter((loader) => loader.cache === false
-      && Object.keys(read(translations, loader.locale) ?? {}).some((key) => isNamespaceKey(key, loader.namespace)));
+    const names = handOffNames(translations, loaders);
+    const served = loaders.filter((loader) => loader.cache === false && names.named(loader));
 
     this.#addSanitized(translations);
 
@@ -1169,7 +1351,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     });
 
     served.forEach((loader) => this.#handedOff.set(loader, ''));
-    this.#stampHandOff(translations);
+    this.#stampHandOff(names);
   }
 
   /**
@@ -1219,7 +1401,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     this.#keepExternal(external);
     this.#keepExternal(seeds);
-    this.#stampHandOff(translations);
+    this.#stampHandOff(handOffNames(translations, loaders), deliveries.map(({ loader }) => loader));
   }
 
   /** Records `delivery` as its loader's; what was parked for its params is older. */
@@ -1314,27 +1496,43 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * measured from the locale's FIRST data — later partial loads (other
    * routes) must not extend the window.
    */
-  #stamp(locales: Config.Locale[]): void {
+  #stampLocales(locales: Config.Locale[]): void {
     locales.forEach((locale) => {
       if (read(this.#loadedAt, locale) === undefined) this.#loadedAt[locale] = Date.now();
     });
   }
 
   /**
-   * Stamps each locale hand-off data holds something for that a caching
-   * loader feeds: seeded data and a namespace only loaders with `cache: false`
-   * feed start no window.
+   * Starts the `cache` window of what delivered: a loader's own where it has
+   * one and none is open, measured from its first data as a locale's is, and
+   * its locale's otherwise. A loader with `cache: false` starts none.
    */
-  #stampHandOff(translations: Translations.SerializedTranslations): void {
+  #stamp(loaders: Loader.Resolved[]): void {
+    const now = Date.now();
+
+    loaders.forEach((loader) => {
+      if (loader.cache === undefined) {
+        if (read(this.#loadedAt, loader.locale) === undefined) this.#loadedAt[loader.locale] = now;
+      } else if (typeof loader.cache === 'number') {
+        this.#loaderLoadedAt ??= new Map();
+
+        if (!this.#loaderLoadedAt.has(loader)) this.#loaderLoadedAt.set(loader, now);
+      }
+    });
+  }
+
+  /**
+   * Stamps each locale hand-off data holds something for that a loader under
+   * the config's window feeds, and each loader with a window of its own that
+   * the hand-off recorded, or, without records, whose namespace it names.
+   * Seeded data and a namespace only loaders with `cache: false` feed start
+   * no window.
+   */
+  #stampHandOff(names: ReturnType<typeof handOffNames>, recorded?: Loader.Resolved[]): void {
     const { loaders = [] } = this.#config ?? {};
 
-    const cached = (locale: Config.Locale, key: string) => loaders.some(
-      (loader) => loader.locale === locale && loader.cache !== false && isNamespaceKey(key, loader.namespace),
-    );
-
-    this.#stamp(Object.keys(translations).filter(
-      (locale) => Object.keys(read(translations, locale) ?? {}).some((key) => cached(locale, key)),
-    ));
+    this.#stampLocales(names.windowed);
+    this.#stamp((recorded ?? loaders).filter((loader) => typeof loader.cache === 'number' && (recorded || names.named(loader))));
   }
 
   /** Reports a call on a destroyed instance; `true` means "ignore the call". */
@@ -1382,20 +1580,32 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     return Number.isNaN(+cache) ? defaultCache : +cache;
   }
 
-  /** Drops the bookkeeping of every given locale whose `cache` window elapsed. */
+  /**
+   * Drops the bookkeeping of every given locale whose `cache` window elapsed,
+   * and of each of their loaders whose own did.
+   */
   #invalidateExpired(...locales: Array<Config.Locale | undefined>): void {
     const cacheValue = this.#cacheValue();
+    const now = Date.now();
 
     locales.forEach((locale) => {
       if (!locale) return;
 
       const loadedAt = read<number>(this.#loadedAt, locale);
 
-      if (loadedAt !== undefined && Date.now() >= loadedAt + cacheValue) {
+      if (loadedAt !== undefined && now >= loadedAt + cacheValue) {
         logger.debug(`'${locale}' translations expired. Loaders will run again.`);
         this.#invalidate(locale, undefined, { expiry: true });
       }
     });
+
+    const expired = new Set<Loader.Resolved>();
+
+    this.#loaderLoadedAt?.forEach((loadedAt, loader) => {
+      if (typeof loader.cache === 'number' && locales.includes(loader.locale) && now >= loadedAt + loader.cache) expired.add(loader);
+    });
+
+    if (expired.size) this.#expire(expired);
   }
 
   /**
@@ -1896,7 +2106,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const dropped = shown.filter(({ loader, signature }) => this.#loaderRecords.get(loader) !== signature);
 
     dropped.forEach(({ loader, signature }) => this.#loaderRecords.set(loader, signature));
-    this.#stamp(dropped.filter(({ loader }) => loader.cache !== false).map(({ loader }) => loader.locale));
+    this.#stamp(dropped.map(({ loader }) => loader));
   }
 
   /**
@@ -1980,7 +2190,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       && !this.#claimed(delivery.loader));
 
     parked.forEach((delivery) => this.#parked.set(delivery.loader, delivery));
-    this.#stamp(parked.map(({ loader }) => loader.locale));
+    this.#stamp(parked.map(({ loader }) => loader));
 
     if (!wanted.length) return;
 

@@ -8335,6 +8335,690 @@ describe('i18n loaders with `cache: false`', () => {
   });
 });
 
+describe('i18n `cache` of a loader and `cache: false` of the config', () => {
+  type Calls = Record<string, number>;
+
+  const counted = (calls: Calls, namespace: string, rest: Record<string, unknown> = {}) => ({
+    namespace,
+    locale: 'en',
+    loader: async () => {
+      calls[namespace] = (calls[namespace] ?? 0) + 1;
+
+      return { title: `${namespace} ${calls[namespace]}` };
+    },
+    ...rest,
+  });
+
+  const items = [/^\/i\/(?<id>\d+)$/];
+
+  const clocked = async (run: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  describe('a loader\'s own window', () => {
+    it('elapses exactly, for that loader alone, and opens again at the refetch', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'common'), counted(calls, 'live', { cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/');
+      pass(999);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 1 });
+
+      pass(1);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 2 });
+      expect(instance.t('live.title')).toBe('live 2');
+
+      pass(999);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 2 });
+
+      pass(1);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 3 });
+    }));
+
+    it('is outside the config\'s window, and the config\'s loaders outside its own', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        cache: 1000,
+        loaders: [counted(calls, 'common'), counted(calls, 'pinned', { cache: Number.POSITIVE_INFINITY }), counted(calls, 'live', { cache: 300 })],
+      });
+
+      await instance.loadTranslations('en', '/');
+      pass(300);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, pinned: 1, live: 2 });
+
+      pass(700);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 2, pinned: 1, live: 3 });
+    }));
+
+    it('starts no window of its locale', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        cache: 1000,
+        loaders: [counted(calls, 'live', { cache: 5000 }), counted(calls, 'about', { routes: ['/about'] })],
+      });
+
+      await instance.loadTranslations('en', '/');
+      pass(900);
+      await instance.loadTranslations('en', '/about');
+      pass(900);
+      await instance.loadTranslations('en', '/about');
+
+      // The locale's window opened with `about`, 900 ms ago.
+      expect(calls).toEqual({ live: 1, about: 1 });
+    }));
+
+    it('is measured from the loader\'s first data, as the locale\'s is', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'item', { routes: items, cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/i/1');
+      pass(600);
+      await instance.loadTranslations('en', '/i/2');
+      expect(calls.item).toBe(2);
+
+      pass(400);
+      await instance.loadTranslations('en', '/i/2');
+      expect(calls.item).toBe(3);
+    }));
+
+    it('ends for the locales it is a fallback of too', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: 'en',
+        loaders: [counted(calls, 'live', { cache: 1000 }), { namespace: 'live', locale: 'cs', loader: async () => ({}) }],
+      });
+
+      await instance.loadTranslations('cs', '/');
+      pass(1000);
+      await instance.loadTranslations('cs', '/');
+
+      expect(calls.live).toBe(2);
+      expect(instance.t('live.title')).toBe('live 2');
+    }));
+
+    it('is not evaluated by a warm load or `loadNamespace()`', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'live', { cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/');
+      pass(1000);
+      await instance.loadTranslations('en', '/', { activate: false });
+      await instance.loadNamespace('live');
+      expect(calls.live).toBe(1);
+
+      await instance.setRoute('/');
+      expect(calls.live).toBe(2);
+    }));
+
+    it('is judged by `preload()`, whose token keeps its call from judging it again', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'live', { cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/');
+      pass(1000);
+
+      const preloaded = await instance.preload('en', '/next');
+
+      expect(calls.live).toBe(2);
+      pass(1000);
+      await instance.setRoute('/next', { preloaded });
+      expect(calls.live).toBe(2);
+      expect(instance.t('live.title')).toBe('live 2');
+
+      // The window opened with the preload's fetch.
+      await instance.setRoute('/');
+      expect(calls.live).toBe(3);
+    }));
+
+    it('covers what is parked for it', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'item', { routes: items, cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/i/1', { activate: false });
+      await instance.loadTranslations('en', '/i/1');
+      await instance.loadTranslations('en', '/i/2', { activate: false });
+      expect(calls.item).toBe(2);
+
+      await instance.setRoute('/i/2');
+      expect(calls.item).toBe(2);
+      expect(instance.t('item.title')).toBe('item 2');
+
+      await instance.setRoute('/i/1');
+      await instance.loadTranslations('en', '/i/2', { activate: false });
+      expect(calls.item).toBe(4);
+
+      pass(1000);
+      await instance.setRoute('/i/2');
+      expect(calls.item).toBe(5);
+    }));
+
+    it('ends at `invalidate()`, and the refetch opens a new one', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'live', { cache: 1000 })] });
+
+      await instance.loadTranslations('en', '/');
+      pass(900);
+      instance.invalidate('en', 'live');
+      await instance.loadTranslations('en', '/');
+      expect(calls.live).toBe(2);
+
+      pass(900);
+      await instance.loadTranslations('en', '/');
+      expect(calls.live).toBe(2);
+
+      pass(100);
+      await instance.loadTranslations('en', '/');
+      expect(calls.live).toBe(3);
+    }));
+
+    it('fetches again what was in flight for other params when it elapsed', () => clocked(async () => {
+      let runs = 0;
+      const pending: Array<() => void> = [];
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [{
+          namespace: 'item',
+          locale: 'en',
+          routes: items,
+          cache: 1000,
+          loader: ({ params }: { params?: Record<string, string> }) => {
+            const run = runs += 1;
+
+            return run === 2
+              ? new Promise<Record<string, string>>((resolve) => { pending.push(() => resolve({ title: `item ${params?.id} run ${run}` })); })
+              : Promise.resolve({ title: `item ${params?.id} run ${run}` });
+          },
+        }],
+      });
+
+      await instance.loadTranslations('en', '/i/1');
+
+      const warm = instance.loadTranslations('en', '/i/2', { activate: false });
+
+      pass(1000);
+
+      const shown = instance.setRoute('/i/2');
+
+      pending.forEach((release) => release());
+      await Promise.all([warm, shown]);
+
+      expect(runs).toBe(3);
+      expect(instance.t('item.title')).toBe('item 2 run 3');
+    }));
+
+    it('starts at `hydrate()`, with records and without', () => clocked(async () => {
+      const calls: Calls = {};
+      const config = () => ({ parser: valueParser, log, loaders: [counted(calls, 'common'), counted(calls, 'live', { cache: 1000 })] });
+      const server = new i18n(config());
+
+      await server.loadTranslations('en', '/');
+
+      const recorded = new i18n(config());
+      const plain = new i18n(config());
+
+      recorded.hydrate(server.snapshot({ records: true }));
+      plain.hydrate({ translations: server.snapshot() });
+
+      pass(999);
+      await recorded.loadTranslations('en', '/');
+      await plain.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 1 });
+
+      pass(1);
+      await recorded.loadTranslations('en', '/');
+      await plain.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 3 });
+    }));
+
+    it('leaves a plain hand-off\'s record of its namespace to itself', () => clocked(async () => {
+      const calls: Calls = {};
+      const config = () => ({ parser: valueParser, log, cache: 1000, loaders: [counted(calls, 'common'), counted(calls, 'live', { cache: 5000 })] });
+      const server = new i18n(config());
+
+      await server.loadTranslations('en', '/');
+
+      const client = new i18n(config());
+
+      client.hydrate({ translations: server.snapshot() });
+      pass(1000);
+      await client.loadTranslations('en', '/');
+
+      expect(calls).toEqual({ common: 2, live: 1 });
+    }));
+
+    it('runs early, never late, when a plain hand-off names a namespace it shares with a loader under the config\'s window', () => clocked(async () => {
+      const calls: Calls = {};
+      const shared = (name: string, rest: Record<string, unknown> = {}) => ({
+        namespace: 'shared',
+        locale: 'en',
+        loader: async () => {
+          calls[name] = (calls[name] ?? 0) + 1;
+
+          return { [name]: `${name} ${calls[name]}` };
+        },
+        ...rest,
+      });
+      const client = new i18n({ parser: valueParser, log, cache: 1000, loaders: [shared('config'), shared('own', { cache: 5000 })] });
+
+      // `snapshot()` leaves out a namespace several loaders feed; data of its own may name it.
+      client.hydrate({ translations: { en: { shared: { config: 'config 0', own: 'own 0' } } } });
+      pass(999);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({});
+
+      pass(1);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ config: 1, own: 1 });
+    }));
+
+    it('runs early, never late, when a plain hand-off names a namespace two loaders of their own windows share', () => clocked(async () => {
+      const calls: Calls = {};
+      const shared = (name: string, cache: number) => ({
+        namespace: 'shared',
+        locale: 'en',
+        cache,
+        loader: async () => {
+          calls[name] = (calls[name] ?? 0) + 1;
+
+          return { [name]: `${name} ${calls[name]}` };
+        },
+      });
+      const client = new i18n({ parser: valueParser, log, loaders: [shared('short', 1000), shared('long', 5000)] });
+
+      client.hydrate({ translations: { en: { shared: { short: 'short 0', long: 'long 0' } } } });
+      pass(999);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({});
+
+      // The shorter window drops the namespace record both loaders were held back by.
+      pass(1);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ short: 1, long: 1 });
+    }));
+
+    it('starts no window of the locale when a plain hand-off names only the namespace of a loader with a window of its own', () => clocked(async () => {
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, cache: 1000, loaders: [counted(calls, 'common'), counted(calls, 'live', { cache: 5000 })] });
+
+      client.hydrate({ translations: { en: { live: { title: 'hydrated' } } } });
+      pass(600);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1 });
+
+      // The locale's window opened with `common` at 600 ms, not at the hand-off.
+      pass(400);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1 });
+    }));
+
+    it('opens at a hand-off with records only the windows of the loaders it recorded', () => clocked(async () => {
+      const calls: Calls = {};
+      const live = (fails = false) => ({
+        namespace: 'live',
+        locale: 'en',
+        cache: 1000,
+        loader: async () => {
+          calls.live = (calls.live ?? 0) + 1;
+
+          if (fails) throw new Error('live');
+
+          return { title: `live ${calls.live}` };
+        },
+      });
+      const translations = { en: { live: { seed: 'seed' } } };
+      const server = new i18n({
+        parser: valueParser,
+        log: { level: 'error' as const, logger: { error: () => undefined } as any },
+        translations,
+        loaders: [counted(calls, 'common', { cache: 1000 }), live(true)],
+      });
+
+      await server.loadTranslations('en', '/');
+
+      // The hand-off names `live` by its seed, but records only `common`.
+      const client = new i18n({ parser: valueParser, log, translations, loaders: [counted(calls, 'common', { cache: 1000 }), live()] });
+
+      client.hydrate(server.snapshot({ records: true }));
+      pass(600);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1, live: 2 });
+
+      pass(400);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 2, live: 2 });
+    }));
+
+    it('reads only the enumerable keys of a plain hand-off\'s payload for a namespace', () => clocked(async () => {
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, cache: 1000, loaders: [counted(calls, 'length')] });
+
+      // An off-contract payload: an array's `length` is no key of its data.
+      client.hydrate({ translations: { en: ['x', 'y'] } });
+      pass(600);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ length: 1 });
+
+      pass(400);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ length: 1 });
+    }));
+
+    it('opens the locale\'s window at a plain hand-off whose first key no loader feeds', () => clocked(async () => {
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, cache: 1000, loaders: [counted(calls, 'common')] });
+
+      client.hydrate({ translations: { en: { seed: { title: 'seed' }, common: { title: 'hydrated' } } } });
+      pass(999);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({});
+
+      pass(1);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 1 });
+    }));
+
+    it('holds back a loader of its own `cache` whose namespace a plain hand-off names by a dotted key alone', () => clocked(async () => {
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'live', { cache: false }), counted(calls, 'own', { cache: 1000 })] });
+
+      client.hydrate({ translations: { en: { 'live.title': 'hydrated', 'own.title': 'hydrated' } } });
+      pass(999);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({});
+
+      pass(1);
+      await client.loadTranslations('en', '/');
+      expect(calls).toEqual({ own: 1 });
+
+      await client.loadTranslations('en', '/other');
+      expect(calls).toEqual({ live: 1, own: 1 });
+    }));
+  });
+
+  describe('`cache: 0` of a loader, which is not `false`', () => {
+    it('is fetched again by every activating trigger, never by a warm one', async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, loaders: [counted(calls, 'stale', { cache: 0 }), counted(calls, 'live', { cache: false })] });
+
+      await instance.loadTranslations('en', '/');
+      await instance.loadTranslations('en', '/', { activate: false });
+      await instance.loadNamespace('stale');
+      await instance.loadNamespace('live');
+      expect(calls).toEqual({ stale: 1, live: 3 });
+
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ stale: 2, live: 4 });
+    });
+
+    it('parks a delivery for params nobody wants yet, as `false` never does', async () => {
+      const calls: Calls = {};
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [counted(calls, 'stale', { routes: items, cache: 0 }), counted(calls, 'live', { routes: items, cache: false })],
+      });
+
+      await instance.loadTranslations('en', '/i/1');
+
+      const preloaded = await instance.preload('en', '/i/2');
+
+      expect(calls).toEqual({ stale: 2, live: 2 });
+      expect(instance.t('stale.title')).toBe('stale 1');
+
+      await instance.setRoute('/i/2', { preloaded });
+      expect(calls).toEqual({ stale: 2, live: 2 });
+      expect(instance.t('stale.title')).toBe('stale 2');
+    });
+
+    it.each([
+      ['of the loader', {}, { cache: 0 }],
+      ['of the config', { cache: 0 }, {}],
+    ])('finds a parked delivery stale at the trigger that wants its params, with no token (`cache: 0` %s)', async (_, config, own) => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, ...config, loaders: [counted(calls, 'stale', { routes: items, ...own })] });
+
+      await instance.loadTranslations('en', '/i/1');
+      await instance.loadTranslations('en', '/i/2', { activate: false });
+      expect(calls).toEqual({ stale: 2 });
+
+      await instance.setRoute('/i/2');
+      expect(calls).toEqual({ stale: 3 });
+      expect(instance.t('stale.title')).toBe('stale 3');
+    });
+
+    it('is fetched by the first activating trigger after `hydrate()`, where `false` is held back', async () => {
+      const calls: Calls = {};
+      const config = () => ({ parser: valueParser, log, loaders: [counted(calls, 'stale', { cache: 0 }), counted(calls, 'live', { cache: false })] });
+      const server = new i18n(config());
+
+      await server.loadTranslations('en', '/');
+
+      const client = new i18n(config());
+
+      client.hydrate(server.snapshot({ records: true }));
+      await client.loadTranslations('en', '/');
+
+      expect(calls).toEqual({ stale: 2, live: 1 });
+    });
+  });
+
+  describe('expiry at one trigger', () => {
+    // Every item the array and map walks of `fn` step through, each step of a
+    // `for...of` and each string search of a key: a walk per loader over every
+    // loader shows as a count quadratic in the loaders.
+    const walked = async (fn: () => Promise<unknown>) => {
+      const step = () => 1;
+      const iterators = [[], new Set(), new Map()].map((iterable) => Object.getPrototypeOf(iterable[Symbol.iterator]()) as object);
+      const patched = [
+        ...(['filter', 'some', 'every', 'forEach', 'find', 'map'] as const).map((name) => [Array.prototype, name, (list: unknown[]) => list.length] as const),
+        [Map.prototype, 'forEach', (map: Map<unknown, unknown>) => map.size] as const,
+        ...iterators.map((prototype) => [prototype, 'next', step] as const),
+        ...(['indexOf', 'startsWith', 'slice', 'split'] as const).map((name) => [String.prototype, name, step] as const),
+      ];
+      const originals = patched.map(([target, name]) => (target as any)[name]);
+      let items = 0;
+
+      patched.forEach(([target, name, size], i) => {
+        (target as any)[name] = function (this: any, ...args: unknown[]) {
+          items += (size as (value: unknown) => number)(this);
+
+          return originals[i].apply(this, args);
+        };
+      });
+
+      try {
+        await fn();
+      } finally {
+        patched.forEach(([target, name], i) => {
+          (target as any)[name] = originals[i];
+        });
+      }
+
+      return items;
+    };
+    // Loaders of another route: the trigger at `/` expires them and fetches
+    // none, so the count is the expiry's alone.
+    const namespaces = (count: number, rest: Record<string, unknown> = {}) => Array.from({ length: count }, (_, i) => ({
+      namespace: `ns${i}`, locale: 'en', routes: ['/other'], loader: async () => ({ title: `ns${i}` }), ...rest,
+    }));
+
+    it('walks as many items per namespace a plain hand-off named for 400 as for 100, under `cache: 0`', async () => {
+      const trigger = async (count: number) => {
+        const instance = new i18n({ parser: valueParser, log, cache: 0, loaders: namespaces(count) });
+
+        instance.hydrate({ translations: { en: Object.fromEntries(namespaces(count).map(({ namespace }) => [namespace, { title: 'hydrated' }])) } });
+
+        return (await walked(() => instance.loadTranslations('en', '/'))) / count;
+      };
+
+      // Linear, about as many per namespace either way; quadratic, four times as many.
+      expect(await trigger(400)).toBeLessThanOrEqual(2 * await trigger(100));
+    });
+
+    it('walks as many items per loader whose own `cache: 0` elapsed for 400 as for 100', async () => {
+      const trigger = async (count: number) => {
+        const instance = new i18n({ parser: valueParser, log, loaders: namespaces(count, { cache: 0 }) });
+
+        await instance.loadTranslations('en', '/other');
+
+        return (await walked(() => instance.loadTranslations('en', '/'))) / count;
+      };
+
+      expect(await trigger(400)).toBeLessThanOrEqual(2 * await trigger(100));
+    });
+
+    it.each([
+      ['a numeric `cache` of each loader', { loader: { cache: 5000 } }],
+      ['`cache: false` of the config', { config: { cache: false } }],
+    ] as const)('walks as many items per loader for a plain hand-off of 400 namespaces as of 100, under %s', async (_, { loader = {}, config = {} }: { loader?: Record<string, unknown>; config?: Record<string, unknown> }) => {
+      const hydrate = async (count: number) => {
+        const instance = new i18n({ parser: valueParser, log, ...config, loaders: namespaces(count, loader) });
+        const translations = { en: Object.fromEntries(namespaces(count).map(({ namespace }) => [namespace, { title: 'hydrated' }])) };
+
+        return (await walked(async () => instance.hydrate({ translations }))) / count;
+      };
+
+      expect(await hydrate(400)).toBeLessThanOrEqual(2 * await hydrate(100));
+    });
+
+    it.each([
+      ['the config\'s window', {}],
+      ['a numeric `cache` of each loader', { loader: { cache: 5000 } }],
+      ['`cache: false` of the config', { config: { cache: false } }],
+    ] as const)('walks as many items per loader for a plain hand-off of 400 dotted namespaces sharing a first segment as of 100, under %s', async (_, { loader = {}, config = {} }: { loader?: Record<string, unknown>; config?: Record<string, unknown> }) => {
+      const hydrate = async (count: number) => {
+        const loaders = namespaces(count, loader).map((entry) => ({ ...entry, namespace: `app.${entry.namespace}` }));
+        const instance = new i18n({ parser: valueParser, log, ...config, loaders });
+        const translations = { en: Object.fromEntries(loaders.map(({ namespace }) => [`${namespace}.title`, 'hydrated'])) };
+
+        return (await walked(async () => instance.hydrate({ translations }))) / count;
+      };
+
+      expect(await hydrate(400)).toBeLessThanOrEqual(2 * await hydrate(100));
+    });
+  });
+
+  describe('`cache: false` of the config', () => {
+    it('runs every loader on every trigger that selects it', async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, cache: false, loaders: [counted(calls, 'common'), counted(calls, 'about', { routes: ['/about'] })] });
+
+      await instance.loadTranslations('en', '/');
+      await instance.loadTranslations('en', '/');
+      await instance.loadTranslations('en', '/', { activate: false });
+      await instance.loadNamespace('common');
+      await instance.setRoute('/about');
+
+      expect(calls).toEqual({ common: 5, about: 1 });
+      expect(instance.t('common.title')).toBe('common 5');
+    });
+
+    it('shares a fetch in flight for the same params and route', async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, cache: false, loaders: [counted(calls, 'common')] });
+
+      await Promise.all([instance.loadTranslations('en', '/'), instance.loadTranslations('en', '/'), instance.loadNamespace('common')]);
+
+      expect(calls.common).toBe(1);
+    });
+
+    it('leaves a loader its own `cache`', () => clocked(async () => {
+      const calls: Calls = {};
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        cache: false,
+        loaders: [counted(calls, 'common'), counted(calls, 'kept', { cache: 1000 }), counted(calls, 'pinned', { cache: Number.POSITIVE_INFINITY })],
+      });
+
+      await instance.loadTranslations('en', '/');
+      pass(999);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 2, kept: 1, pinned: 1 });
+
+      pass(1);
+      await instance.loadTranslations('en', '/');
+      expect(calls).toEqual({ common: 3, kept: 2, pinned: 1 });
+    }));
+
+    it('is not `cache: 0`: a hand-off holds its loaders back for the pass it arrived with', async () => {
+      const calls: Calls = {};
+      const config = (cache: number | false) => ({ parser: valueParser, log, cache, loaders: [counted(calls, 'common'), counted(calls, 'about', { routes: ['/about'] })] });
+      const server = new i18n(config(false));
+
+      await server.loadTranslations('en', '/');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.records).toHaveLength(1);
+
+      const recorded = new i18n(config(false));
+      const plain = new i18n(config(false));
+      const stale = new i18n(config(0));
+
+      recorded.hydrate(envelope);
+      plain.hydrate({ translations: envelope.translations, locale: 'en', route: '/' });
+      stale.hydrate(envelope);
+
+      await recorded.loadTranslations('en', '/');
+      await plain.loadTranslations('en', '/');
+      expect(calls.common).toBe(1);
+
+      await stale.loadTranslations('en', '/');
+      expect(calls.common).toBe(2);
+
+      await recorded.setRoute('/about');
+      await plain.setRoute('/about');
+      expect(calls).toEqual({ common: 4, about: 2 });
+    });
+
+    it('parks nothing', async () => {
+      const calls: Calls = {};
+      const instance = new i18n({ parser: valueParser, log, cache: false, loaders: [counted(calls, 'item', { routes: items })] });
+
+      await instance.loadTranslations('en', '/i/1');
+      await instance.loadTranslations('en', '/i/2', { activate: false });
+      await instance.setRoute('/i/2');
+
+      expect(calls.item).toBe(3);
+      expect(instance.t('item.title')).toBe('item 3');
+    });
+
+    it('is put back by a reconfiguration that states a window', async () => {
+      const calls: Calls = {};
+      const loaders = [counted(calls, 'common')];
+      const instance = new i18n({ parser: valueParser, log, cache: false, loaders });
+
+      await instance.loadTranslations('en', '/');
+      await instance.loadConfig({ parser: valueParser, log, loaders });
+      await instance.loadTranslations('en', '/');
+      await instance.loadTranslations('en', '/');
+
+      expect(calls.common).toBe(2);
+    });
+  });
+});
+
 describe('i18n preload', () => {
   type Runs = Record<string, number>;
 
@@ -11461,23 +12145,29 @@ describe('utils', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(() => new i18n({ parser, initLocale: 'en', log: { logger: { error: () => {} } as any } })).not.toThrow();
   });
-  it('`resolveLoaders` keeps `cache: false`, and reports and drops any other `cache`', () => {
+  it('`resolveLoaders` keeps a `cache` that is a number or `false`, and reports and drops any other', () => {
     const { captured, restore } = captureLogs();
     const loader = async () => ({});
+    let resolved: Loader.Resolved[];
 
     try {
-      const [live, timed] = resolveLoaders([
+      resolved = resolveLoaders([
+        { namespace: 'timed', locale: 'en', loader, cache: 60_000 },
+        { namespace: 'stale', locale: 'en', loader, cache: 0 },
+        { namespace: 'pinned', locale: 'en', loader, cache: Number.POSITIVE_INFINITY },
         { namespace: 'live', locale: 'en', loader, cache: false },
-        { namespace: 'timed', locale: 'en', loader, cache: 60_000 as any },
+        { namespace: 'plain', locale: 'en', loader },
+        { namespace: 'nan', locale: 'en', loader, cache: Number.NaN },
+        { namespace: 'text', locale: 'en', loader, cache: '500' as any },
+        { namespace: 'on', locale: 'en', loader, cache: true as any },
       ]);
-
-      expect(live?.cache).toBe(false);
-      expect(Object.hasOwn(timed ?? {}, 'cache')).toBe(false);
     } finally {
       restore();
     }
 
-    expect(captured.error.map(({ message }) => message)).toEqual([expect.stringContaining("'timed'")]);
+    expect(resolved.map(({ cache }) => cache)).toEqual([60_000, 0, Number.POSITIVE_INFINITY, false, undefined, undefined, undefined, undefined]);
+    expect(resolved.map((entry) => Object.hasOwn(entry, 'cache'))).toEqual([true, true, true, true, false, false, false, false]);
+    expect(captured.error.map(({ message }) => message)).toEqual(['nan', 'text', 'on'].map((name) => expect.stringContaining(`'${name}'`)));
   });
   it('`resolveLoaders` expands a descriptor into one loader per locale and namespace pair', () => {
     const loader = async () => ({});
