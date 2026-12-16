@@ -4585,7 +4585,7 @@ other way no longer matches it.
 - [`@sveltekit-i18n/extension-html`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-html) 3.0.3 throws at construction on an instance that already has a `T` from another extension, `extension-markdown`'s included, rather than replace it; reports no tag a layer unmaps with `null`, reads an `undefined` map entry as none, so a lower layer's entry applies, and checks a URL's scheme in linear time.
 - [`@sveltekit-i18n/parser-curly`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-curly) 3.3.0 resolves through `@curly-message/parser` 4 and reads its options (`parserOptions` in `sveltekit-i18n`) once, when the parser is built; see its [CHANGELOG](https://github.com/sveltekit-i18n/parsers/blob/master/parser-curly/CHANGELOG.md#330).
 - [`sveltekit-i18n`](https://github.com/sveltekit-i18n/lib) 3.5 re-exports `translatePathnames` and `localeDomains` from `sveltekit-i18n/kit` and `loggerFactory` from `sveltekit-i18n/utils`, and sends the parser's reports to the configured logger by default.
-- [`@sveltekit-i18n/sv`](https://github.com/sveltekit-i18n/sv) 1.0 is new: `npx sv add @sveltekit-i18n` sets sveltekit-i18n up in a SvelteKit 3 project.
+- [`@sveltekit-i18n/sv`](https://github.com/sveltekit-i18n/sv) 1.0 is new: `npx sv add "@sveltekit-i18n"` sets sveltekit-i18n up in a SvelteKit 3 project.
 
 ---
 
@@ -4888,6 +4888,6 @@ what it follows in the effect itself.
 - [Parsers](https://github.com/sveltekit-i18n/parsers) – Available parsers
 - [Extensions](https://github.com/sveltekit-i18n/extensions) – Official extensions for the `config.extensions` pipe
 - [@sveltekit-i18n/typegen](https://github.com/sveltekit-i18n/typegen) – Generates the [`schema`](#schema) type from your translation files
-- [@sveltekit-i18n/sv](https://github.com/sveltekit-i18n/sv) – The Svelte CLI add-on that sets sveltekit-i18n up in a SvelteKit project (`npx sv add @sveltekit-i18n`)
+- [@sveltekit-i18n/sv](https://github.com/sveltekit-i18n/sv) – The Svelte CLI add-on that sets sveltekit-i18n up in a SvelteKit project (`npx sv add "@sveltekit-i18n"`)
 - [Examples](https://github.com/sveltekit-i18n/lib/tree/master/examples) – Working code examples
 - [Best Practices](https://github.com/sveltekit-i18n/lib/tree/master/docs/BEST_PRACTICES.md) – Recommended patterns
