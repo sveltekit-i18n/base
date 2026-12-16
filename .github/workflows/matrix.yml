@@ -5,13 +5,17 @@ name: Matrix
 # commands that package runs; the legs are this file's:
 #
 # - Suite: the package's suite on the lockfile's TypeScript, on Ubuntu on
-#   every maintained Node line, on Bun and Deno where the package names a
-#   command for them, and on one combination each of macOS (Node 24) and
-#   Windows (Node 26, then TypeScript 7's command), so every Node line, OS,
-#   TypeScript and runtime appears at least once without multiplying them.
-#   macOS and Windows run on every event but a pull request: on a push to
-#   master and on a release, whose `publish.yml` calls the caller's
-#   `tests.yml` for the package it releases.
+#   every maintained Node line, and on Bun and Deno where the package names a
+#   command for them.
+# - Platforms: a smoke test on macOS and on Windows, on Node 24: the install,
+#   the build and, where the package names one, its `smoke` command, which
+#   proves it imports and runs one basic pass there; the full suite stays on
+#   Ubuntu. They run on every event but a pull request: on a push to master
+#   and on a release, whose `publish.yml` calls the caller's `tests.yml` for
+#   the package it releases. GitHub runs at most 5 macOS jobs at once in the
+#   organization and cancels a job it cannot place, so the macOS jobs of one
+#   repository queue behind each other: one at a time per repository, and
+#   five repositories run them.
 # - TypeScript: on Ubuntu, each TypeScript major the package names a command
 #   for, installed over the lockfile's after a build with the lockfile's own.
 # - Lint.
@@ -51,6 +55,10 @@ on:
         description: 'What runs on TypeScript 7 (no compiler API, only `tsc`), after a build; none skips the leg'
         type: string
         default: ''
+      smoke:
+        description: 'The smoke test on macOS and Windows, after the build; none runs the install and the build alone'
+        type: string
+        default: ''
       bun:
         description: 'The suite on Bun, after a build; none skips the leg'
         type: string
@@ -60,7 +68,7 @@ on:
         type: string
         default: ''
       platforms:
-        description: 'Whether the macOS and Windows legs run'
+        description: 'Whether the macOS and Windows smoke tests run'
         type: boolean
         default: true
       timeout-minutes:
@@ -73,24 +81,18 @@ permissions:
 
 jobs:
   Suite:
-    runs-on: ${{ matrix.leg == 'macOS' && 'macos-latest' || matrix.leg == 'Windows' && 'windows-latest' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
-      # A cancelled leg, as a busy macOS runner pool leaves one, must not
-      # cancel the rest.
       fail-fast: false
       matrix:
-        # The maintained LTS lines (engines declares >=22), the alternative
-        # runtimes and the two other platforms. A leg excluded by an empty
-        # value is no leg: an exclude that matches nothing excludes nothing.
-        # `github` is the caller's event, so a pull request of any caller
-        # leaves the two other platforms out.
-        leg: [Node 22, Node 24, Node 26, Bun, Deno, macOS, Windows]
+        # The maintained LTS lines (engines declares >=22) and the alternative
+        # runtimes. A leg excluded by an empty value is no leg: an exclude
+        # that matches nothing excludes nothing.
+        leg: [Node 22, Node 24, Node 26, Bun, Deno]
         exclude:
           - leg: ${{ inputs.bun == '' && 'Bun' || '' }}
           - leg: ${{ inputs.deno == '' && 'Deno' || '' }}
-          - leg: ${{ (!inputs.platforms || github.event_name == 'pull_request') && 'macOS' || '' }}
-          - leg: ${{ (!inputs.platforms || github.event_name == 'pull_request') && 'Windows' || '' }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -110,7 +112,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ (matrix.leg == 'Node 24' || matrix.leg == 'macOS') && 24 || (matrix.leg == 'Node 26' || matrix.leg == 'Windows') && 26 || 22 }}
+          node-version: ${{ matrix.leg == 'Node 24' && 24 || matrix.leg == 'Node 26' && 26 || 22 }}
           cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || '' }}
           cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
 
@@ -142,24 +144,66 @@ jobs:
         run: ${{ inputs.test }}
 
       - name: Build
-        if: env.RUNTIME != '' || (matrix.leg == 'Windows' && inputs.typescript-7 != '')
+        if: env.RUNTIME != ''
         run: ${{ inputs.build }}
 
       - name: Test on ${{ env.RUNTIME }}
         if: env.RUNTIME != ''
         run: ${{ matrix.leg == 'Bun' && inputs.bun || inputs.deno }}
 
-      - name: Install TypeScript 7
-        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
-        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm add -D -w typescript@^7' || 'npm install --no-save typescript@^7' }}
+  Platforms:
+    # `github` is the caller's event, so a pull request of any caller leaves
+    # them out.
+    if: inputs.platforms && github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os == 'macOS' && 'macos-latest' || 'windows-latest' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A group is the repository's, so this queues the macOS jobs of every
+    # package and workflow of the caller's repository, one at a time, rather
+    # than cancelling them: `queue: max` keeps up to 100 waiting. A Windows
+    # job is a group of its own, which queues nothing.
+    concurrency:
+      group: ${{ matrix.os == 'macOS' && 'matrix-macOS' || format('Windows-{0}-{1}-{2}', github.run_id, github.run_attempt, inputs.working-directory) }}
+      queue: max
+    strategy:
+      # A cancelled job, as a busy macOS runner pool leaves one, must not
+      # cancel the other.
+      fail-fast: false
+      matrix:
+        os: [macOS, Windows]
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
 
-      - name: Name the TypeScript
-        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
-        run: node -p "require('./node_modules/typescript/package.json').version"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Test on TypeScript 7
-        if: matrix.leg == 'Windows' && inputs.typescript-7 != ''
-        run: ${{ inputs.typescript-7 }}
+      - name: Setup pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ inputs.package-manager == 'pnpm' && format('{0}/pnpm-lock.yaml', inputs.working-directory) || '' }}
+
+      - name: Install dependencies
+        run: ${{ inputs.package-manager == 'pnpm' && 'pnpm install' || 'npm ci' }}
+
+      - name: Setup
+        if: inputs.setup != ''
+        run: ${{ inputs.setup }}
+
+      - name: Build
+        run: ${{ inputs.build }}
+
+      - name: Smoke test
+        if: inputs.smoke != ''
+        run: ${{ inputs.smoke }}
 
   # The TypeScript an app compiles the shipped declarations with: SvelteKit 3
   # asks for ^6.0.0 || ^7.1.0, while the lockfile holds what the tools need.
