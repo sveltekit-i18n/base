@@ -780,8 +780,10 @@ export const resolveLoaders = (
         logger.warn(`Loader '${String(key)}' uses 'key', which is deprecated. Rename it to 'namespace'.`);
       }
 
-      if (cache !== undefined && cache !== false) {
-        logger.error(`Ignoring the 'cache' of loader '${String(namespace ?? key)}': only 'false' is accepted.`);
+      const cached = cache === false || (typeof cache === 'number' && !Number.isNaN(cache));
+
+      if (cache !== undefined && !cached) {
+        logger.error(`Ignoring the 'cache' of loader '${String(namespace ?? key)}': only a number or 'false' is accepted.`);
       }
 
       const namespaces = unique(asList(namespace ?? key).filter((name) => name != null));
@@ -799,7 +801,7 @@ export const resolveLoaders = (
           locale: pairLocale,
           loader,
           routes,
-          ...(cache === false ? { cache } : {}),
+          ...(cached ? { cache } : {}),
         });
       }));
     } catch (error) {
@@ -809,6 +811,14 @@ export const resolveLoaders = (
 
   return withIds(resolved);
 };
+
+/**
+ * The loaders as a config whose `cache` is `cache` holds them: under `false`,
+ * a loader that states no `cache` of its own has `cache: false`.
+ */
+export const cachedBy = (loaders: Loader.Resolved[], cache: Config.T['cache']): Loader.Resolved[] => (
+  cache === false ? loaders.map((loader) => (loader.cache === undefined ? { ...loader, cache } : loader)) : loaders
+);
 
 const isMergeable = (value: any): boolean => !!value && typeof value === 'object' && !Array.isArray(value);
 

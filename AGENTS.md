@@ -165,7 +165,8 @@ repositories:
   answer itself, and, for `cache: false`, while no `earlier` load still in
   flight holds an unsevered fetch of it. An answer the loader shows whose
   record an expiry since dropped is recorded again (`#rerecord`), and its
-  locale stamped, without applying it again. The call claims an answer not yet
+  window stamped — its locale's, or the loader's own — without applying it
+  again. The call claims an answer not yet
   shown as a `handed` `Unparked`; with nothing else to fetch it applies at
   once, and otherwise lands with the rest. At the settle a handed claim whose
   loader shows neither what it showed then nor a delivery of the same
@@ -271,8 +272,9 @@ repositories:
   preload) instead of applied — a warm load wants nothing, so neither it nor a
   load of a loader the route does not select replaces what is shown, nor what
   that loader delivered for other params (only a delivery for no params,
-  `loadNamespace()` off the loader's routes, replaces that). Parking stamps the locale, so parked data lives within the
-  `cache` window. The activating trigger that wants parked params CLAIMS them
+  `loadNamespace()` off the loader's routes, replaces that). Parking stamps the
+  window the loader is under — its locale's, or its own — so parked data lives
+  within the `cache` window. The activating trigger that wants parked params CLAIMS them
   for its load (`unparked`) and leaves them parked: no later park replaces a
   claimed delivery, and every other trigger still finds it there, so nothing
   fetches those params again. The load applies what is still parked through
@@ -286,7 +288,18 @@ repositories:
   none of it; nothing of a `cache: false` loader is parked. Per-locale expiry (`config.cache`, default
   `Infinity` — never expires) and `invalidate(locale?, namespace?)` drop that
   bookkeeping so the NEXT load trigger refetches; a namespace invalidation
-  leaves `#loadedAt` alone, so no table outlives the window. Invalidation also
+  leaves `#loadedAt` alone, so no table outlives the window. A loader whose
+  `cache` is a number has a window of its own (`#loaderLoadedAt`, stamped with
+  its first data as `#loadedAt` is, a hand-off's included): the locale's stamp
+  and expiry leave it alone, and the plain hand-off's record of a namespace
+  only such loaders load, while its own expiry (`#expire`, evaluated by the
+  same triggers for the requested locale and its fallbacks) drops that
+  loader's bookkeeping alone — but for the plain hand-off's record of its
+  namespace, which also held back the other loaders of that namespace, so
+  those run early, never late — and any invalidation that covers the loader
+  ends its window. `cache: 0` is such a window, not `false`: the loader is
+  recorded, parked and handed off as any caching loader is, and is stale at
+  every activating trigger. Invalidation also
   severs the matching loaders of in-flight loads, per loader — a load that
   lost a loader discards that loader's data when it settles, while the rest of
   it lands, so pre-invalidation data cannot resurrect the dropped bookkeeping.
@@ -320,7 +333,10 @@ repositories:
   pass the envelope arrived with — until an activating trigger asks for
   another locale or route, a `preload()` runs, or `invalidate()` covers it —
   and only a `preload()` token keeps the call it is handed to from running it
-  again.
+  again. `config.cache: false` makes every loader that states no `cache` of
+  its own such a loader, once, as the config is read (`cachedBy`, which the
+  core and `/kit` both call), so nothing else reads the config's `false`; a
+  loader that states a number keeps its window under it.
 - **The SSR hand-off is a pair.** `snapshot({ records: true })` serializes the
   data, the records of the loaders that delivered it (their `id` and params
   signature — never a reference), the active locale and the route;
@@ -425,7 +441,8 @@ repositories:
   takes it over: `take` finds it by the payload object the server branch
   returned, which SvelteKit hands to the universal load of the same request,
   and hands it out once. That branch still loads, so a loader that failed soft
-  is retried, and hydrates nothing. A config with a `cache: false` loader,
+  is retried, and hydrates nothing. A config with a `cache: false` loader
+  (its own `cache: false` makes one of each loader without a `cache`),
   whose hold-back only a hand-off gives, and a pass without that object (no
   server load, a copied payload) build their own instance, from the snapshot
   when there is one. The browser keeps one per tab, and only the

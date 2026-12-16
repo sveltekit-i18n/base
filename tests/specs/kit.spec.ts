@@ -788,6 +788,35 @@ describe('/kit', () => {
       expect(i18n.t('live.value')).toBe('live 1');
     });
 
+    it('holds every loader back for the rest of the render when the config has cache: false', async () => {
+      let fetched = 0;
+      const { load } = setup({
+        cache: false,
+        loaders: [{ locale: 'cs', namespace: 'common', loader: () => Promise.resolve({ greeting: `common ${fetched += 1}` }) }],
+      });
+      const serverData = await load(serverEvent('/'));
+      const { i18n } = await load(universalEvent('/', serverData));
+
+      await i18n.loadNamespace('common');
+      await i18n.loadTranslations('cs', '/');
+
+      expect(fetched).toBe(1);
+      expect(i18n.t('common.greeting')).toBe('common 1');
+    });
+
+    it('runs a loader again in the render when its config has cache: 0', async () => {
+      let fetched = 0;
+      const { load } = setup({
+        cache: 0,
+        loaders: [{ locale: 'cs', namespace: 'common', loader: () => Promise.resolve({ greeting: `common ${fetched += 1}` }) }],
+      });
+      const serverData = await load(serverEvent('/'));
+      const { i18n } = await load(universalEvent('/', serverData));
+
+      expect(fetched).toBe(2);
+      expect(i18n.t('common.greeting')).toBe('common 2');
+    });
+
     it('retries in the render a loader that failed soft in the server branch', async () => {
       let attempts = 0;
       const { load } = setup({
@@ -1541,6 +1570,23 @@ describe('/kit', () => {
         expect(document.documentElement.lang).toBe(locale);
       });
 
+      it('runs every loader of a config with cache: false once, and mounts what the pass showed', async () => {
+        answering('cs');
+
+        const runs: string[] = [];
+        const wiring = setup({
+          cache: false,
+          loaders: [{ locale: 'cs', namespace: 'common', loader: () => { runs.push('cs'); return Promise.resolve({ greeting: `Ahoj ${runs.length}` }); } }],
+        });
+        const data = cell<object>(await wiring.load(universalEvent('/', null)));
+        const { i18n } = data.current as { i18n: any };
+
+        opened(wiring, data);
+        expect(i18n.t('common.greeting')).toBe('Ahoj 1');
+        await settled(i18n);
+        expect(runs).toEqual(['cs']);
+      });
+
       it('runs a loader whose source caches once with a fallback locale, whose loaders the pass ran too', async () => {
         answering('cs');
 
@@ -1887,13 +1933,15 @@ describe('/kit', () => {
       });
 
       it.each([
-        ['caches', {}],
-        ['caches at its source', { cache: false }],
-      ])('shows new params of a loader that %s in the commit\'s own flush, one run per navigation', async (_, cache) => {
+        ['caches', {}, {}],
+        ['caches at its source', { cache: false }, {}],
+        ['caches at its source by its config', {}, { cache: false }],
+        ['caches for a window of its own', { cache: 60_000 }, {}],
+      ])('shows new params of a loader that %s in the commit\'s own flush, one run per navigation', async (_, cache, extra) => {
         const { wiring, runs } = navigation([{
           locale: 'cs', namespace: 'common', routes: items, ...cache,
           loader: ({ params }: any) => Promise.resolve({ greeting: `item ${params.id}` }),
-        }]);
+        }], extra);
         const data = cell<object>(await wiring.load(universalEvent('/item/1', page('/item/1'))));
         await opened(wiring, data, 'item 1');
 
@@ -1965,6 +2013,8 @@ describe('/kit', () => {
         ['caches', {}, {}],
         ['caches at its source', { cache: false }, {}],
         ['caches for no time', {}, { cache: 0 }],
+        ['caches for no time of its own', { cache: 0 }, {}],
+        ['caches at its source by its config', {}, { cache: false }],
       ])('shows the clicked link of a loader that %s when a sibling hover lands between its load and its commit', async (_, cache, extra) => {
         // SvelteKit awaits `onNavigate` callbacks between the two.
         const { wiring, runs } = navigation([{

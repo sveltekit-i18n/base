@@ -189,6 +189,58 @@ it('loads', async () => {
   record(`setLocale, between two loaded locales (${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => switcher.setLocale(locale = locale === 'en' ? 'cs' : 'en')));
 }, TIMEOUT);
 
+it('expiry at an activating trigger', async () => {
+  // Loaders of another route: the trigger at `/` expires them and fetches
+  // none, so the row is the expiry's alone.
+  const count = 1_600;
+  const others = (rest: Record<string, unknown> = {}) => Array.from({ length: count }, (_, i) => ({
+    locale: 'en', namespace: `ns${i}`, routes: ['/other'], loader: async () => ({ title: 'v' }), ...rest,
+  }));
+  const handedOff = { en: Object.fromEntries(others().map(({ namespace }) => [namespace, { title: 'v' }])) };
+  let plain = new I18n({ parser, log, cache: 0, loaders: others() });
+
+  record(`an activating trigger after a plain hydrate() of ${n(count)} namespaces, cache: 0`, 'time', 'ms', await timeAsync(() => plain.loadTranslations('en', '/'), {
+    samples: 5,
+    setup: () => {
+      plain = new I18n({ parser, log, cache: 0, loaders: others() });
+      plain.hydrate({ translations: handedOff });
+    },
+  }));
+
+  let own = new I18n({ parser, log, loaders: others({ cache: 0 }) });
+
+  record(`an activating trigger expiring ${n(count)} loaders of cache: 0 of their own`, 'time', 'ms', await timeAsync(() => own.loadTranslations('en', '/'), {
+    samples: 5,
+    setup: async () => {
+      own = new I18n({ parser, log, loaders: others({ cache: 0 }) });
+      await own.loadTranslations('en', '/other');
+    },
+  }));
+
+  let windowed = new I18n({ parser, log, loaders: others({ cache: 5_000 }) });
+
+  record(`a plain hydrate() of ${n(count)} namespaces, each loader of cache: 5000 of its own`, 'time', 'ms', time(() => windowed.hydrate({ translations: handedOff }), {
+    samples: 5,
+    setup: () => { windowed = new I18n({ parser, log, loaders: others({ cache: 5_000 }) }); },
+  }));
+
+  let uncached = new I18n({ parser, log, cache: false, loaders: others() });
+
+  record(`a plain hydrate() of ${n(count)} namespaces, cache: false`, 'time', 'ms', time(() => uncached.hydrate({ translations: handedOff }), {
+    samples: 5,
+    setup: () => { uncached = new I18n({ parser, log, cache: false, loaders: others() }); },
+  }));
+
+  const dotted = () => others().map((loader) => ({ ...loader, namespace: `app.${loader.namespace}` }));
+  const dottedOff = { en: Object.fromEntries(dotted().map(({ namespace }) => [`${namespace}.title`, 'v'])) };
+  let shared = new I18n({ parser, log, loaders: dotted() });
+
+  record(`a plain hydrate() of ${n(count)} namespaces sharing a first segment`, 'time', 'ms', time(() => shared.hydrate({ translations: dottedOff }), {
+    samples: 5,
+    setup: () => { shared = new I18n({ parser, log, loaders: dotted() }); },
+  }));
+}, TIMEOUT);
+
 it('the SSR hand-off', async () => {
   const server = await loaded();
   const envelope = server.snapshot({ records: true });
