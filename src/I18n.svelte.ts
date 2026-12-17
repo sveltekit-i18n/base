@@ -885,7 +885,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const { translations = {}, records, seeds = {}, locale, route } = envelope;
 
-    if (records) this.#hydrateRecords(translations, records, seeds, locale === undefined ? undefined : this.#resolveLocale(locale));
+    if (records) this.#hydrateRecords(translations, records, seeds, locale);
     else this.#hydratePlain(translations);
 
     this.#handOffPass = { locale, route };
@@ -1454,7 +1454,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * so that it outlives a delivery. A record naming no loader of this config
    * is dropped, and its loader runs again.
    */
-  #hydrateRecords(translations: Translations.SerializedTranslations, records: Snapshot.LoadRecord[], seeds: Translations.SerializedTranslations, served: Config.Locale | undefined): void {
+  #hydrateRecords(translations: Translations.SerializedTranslations, records: Snapshot.LoadRecord[], seeds: Translations.SerializedTranslations, locale: Config.Locale | undefined): void {
     const { loaders = [] } = this.#config ?? {};
 
     const named = new Map(loaders.flatMap((loader) => (loader.id === null ? [] : [[loader.id, loader] as const])));
@@ -1482,6 +1482,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     // What a loader delivered here whole is not replaced by a part.
     const partial = parts.filter(({ loader }) => !this.#loaderRecords.has(loader));
+
+    // Resolved before the data lands, and only for a part, which alone reads it.
+    const served = partial.length && locale !== undefined ? this.#resolveLocale(locale) : undefined;
 
     // Under the data: it holds the seeds of the namespaces it carries already.
     this.#mergeTranslations(seeds);

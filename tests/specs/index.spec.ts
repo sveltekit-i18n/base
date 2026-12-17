@@ -11296,6 +11296,16 @@ describe('i18n partial hand-off of a fallback locale', () => {
       expect(calls).toEqual({});
     });
 
+    it('sanitizes the envelope\'s locale once in hydrate() when no record is partial, as 3.6 does', () => {
+      const seen: string[] = [];
+      const client = new i18n({ ...CONFIG, sanitizeLocales: (locale: string) => { seen.push(locale); return locale === 'xx' ? '' : locale; } });
+
+      seen.length = 0;
+      client.hydrate({ translations: { cs: { common: { a: 'A' } } }, records: [], locale: 'xx', route: '/' });
+
+      expect(seen).toEqual(['xx']);
+    });
+
     it('leaves the plain snapshot as it is', async () => {
       const server = setup({}, CS);
 

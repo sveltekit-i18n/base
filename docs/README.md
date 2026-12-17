@@ -4731,11 +4731,12 @@ and ignored a number; 3.6 reads it as the loader's
 is always stale; 3.6 reads it as [no caching by the core](#no-caching-by-the-core),
 which differs from `0` as that section lists.
 
-**`snapshot()` takes `fallbacks: 'missing'`, which hands over, of a fallback
-locale, only the keys the locales before it lack.** Nothing changes by
-default: without the option, and with `fallbacks: 'whole'`, every fallback
-locale travels whole under plain records, as in 3.5, so a fully translated
-page carries each message twice. With it, 3.6 sends
+**An app can opt into a smaller hand-off of a fallback locale.**
+`snapshot()` takes `fallbacks: 'missing'`, which hands over, of a fallback
+locale, only the keys the locales before it lack. Without the option, and
+with `fallbacks: 'whole'`, every fallback locale travels whole under plain
+records, as in 3.5, so a fully translated page carries each message twice.
+With it, 3.6 sends
 [what the page can render](#what-a-fallback-locale-hands-over) and marks those
 loaders' records `partial: true` (`Snapshot.LoadRecord['partial']`), and
 [`hydrate()`](#hydrateenvelope) holds such a loader back only while the tab
