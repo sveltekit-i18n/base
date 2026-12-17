@@ -553,8 +553,10 @@ describe('/kit', () => {
       const page = await setup(config).load(serverEvent('/', { lang: 'sk' }));
 
       expect(page.i18n.locale).toBe('sk');
-      // Of a fallback, the keys the locales before it lack.
-      expect(page.i18n.translations).toEqual({ sk: { common: { greeting: 'sk', sk: 'sk' } }, cs: { common: { cs: 'cs' } }, en: { common: { en: 'en' } } });
+      expect(page.i18n.translations).toEqual({ sk: { common: { greeting: 'sk', sk: 'sk' } }, cs: { common: { greeting: 'cs', cs: 'cs' } }, en: { common: { greeting: 'en', en: 'en' } } });
+      // With `fallbacks: 'missing'`, of a fallback the keys the locales before it lack.
+      expect((await setup(config, { fallbacks: 'missing' }).load(serverEvent('/', { lang: 'sk' }))).i18n.translations)
+        .toEqual({ sk: { common: { greeting: 'sk', sk: 'sk' } }, cs: { common: { cs: 'cs' } }, en: { common: { en: 'en' } } });
       expect((await setup(config).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('cs');
       expect((await setup({ ...config, defaultLocale: 'de' }).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('de');
     });
@@ -725,7 +727,7 @@ describe('/kit', () => {
       expect(calls).toEqual(['cs:common:/about', 'cs:about:/about']);
     });
 
-    it('sends, of a fallback locale, the keys the active locale lacks, and renders both passes whole', async () => {
+    it('sends, of a fallback locale, the keys the active locale lacks with `fallbacks: \'missing\'`, and renders both passes whole', async () => {
       const runs: string[] = [];
       const catalogue = (locale: string, data: Record<string, string>) => ({
         locale, namespace: 'common', loader: () => { runs.push(locale); return Promise.resolve(data); },
@@ -733,7 +735,7 @@ describe('/kit', () => {
       const { load } = setup({
         fallbackLocale: 'en',
         loaders: [catalogue('cs', { greeting: 'Ahoj' }), catalogue('en', { greeting: 'Hello', farewell: 'Bye' })],
-      });
+      }, { fallbacks: 'missing' });
       const serverData = await load(serverEvent('/'));
 
       expect(serverData.i18n.translations).toEqual({ cs: { common: { greeting: 'Ahoj' } }, en: { common: { farewell: 'Bye' } } });
@@ -751,15 +753,16 @@ describe('/kit', () => {
       expect(runs).toEqual(['cs', 'en']);
     });
 
-    it('sends a fallback locale whole with `fallbacks: \'whole\'`', async () => {
+    it('sends a fallback locale whole by default, as with `fallbacks: \'whole\'`', async () => {
       const runs: string[] = [];
       const catalogue = (locale: string, data: Record<string, string>) => ({
         locale, namespace: 'common', loader: () => { runs.push(locale); return Promise.resolve(data); },
       });
-      const { load } = setup({
+      const config = {
         fallbackLocale: 'en',
         loaders: [catalogue('cs', { greeting: 'Ahoj' }), catalogue('en', { greeting: 'Hello', farewell: 'Bye' })],
-      }, { fallbacks: 'whole' });
+      };
+      const { load } = setup(config);
       const serverData = await load(serverEvent('/'));
 
       expect(serverData.i18n.translations).toEqual({ cs: { common: { greeting: 'Ahoj' } }, en: { common: { greeting: 'Hello', farewell: 'Bye' } } });
@@ -769,6 +772,7 @@ describe('/kit', () => {
 
       expect([hydrated.i18n.t('common.farewell'), hydrated.i18n.l('en', 'common.greeting')]).toEqual(['Bye', 'Hello']);
       expect(runs).toEqual(['cs', 'en']);
+      expect((await setup(config, { fallbacks: 'whole' }).load(serverEvent('/'))).i18n).toEqual(serverData.i18n);
     });
 
     it('hands the server branch\'s instance to one pass only', async () => {
@@ -968,7 +972,7 @@ describe('/kit', () => {
 
       await rendered.loadTranslations('cs', '/');
 
-      const envelope = rendered.snapshot({ records: true });
+      const envelope = rendered.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations.en).toEqual({ common: { farewell: 'Bye' } });
 

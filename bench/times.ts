@@ -259,6 +259,7 @@ it('the SSR hand-off', async () => {
   expect(Object.keys(halved.translations.cs)).toHaveLength(KEYS / 2);
 
   record(`snapshot({ records: true }) of a half-translated locale and its fallback (${n(KEYS)} keys)`, 'time', 'ms', time(() => halved.snapshot({ records: true })));
+  record(`snapshot({ records: true, fallbacks: 'missing' }) of a half-translated locale and its fallback (${n(KEYS)} keys)`, 'time', 'ms', time(() => halved.snapshot({ records: true, fallbacks: 'missing' })));
 
   // Seeded namespaces a loader also delivers, so each is a table the merge built.
   const five = (prefix: string) => Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`k${i}`, `${prefix}${i}`]));
@@ -277,6 +278,7 @@ it('the SSR hand-off', async () => {
   expect(seeded.snapshot({ records: true }).records).toHaveLength(20);
 
   record('snapshot({ records: true }), a locale and its fallback of 10 seeded namespaces of 5 keys', 'time', 'µs', 1_000 * time(() => seeded.snapshot({ records: true }), { inner: 200 }));
+  record('snapshot({ records: true, fallbacks: \'missing\' }), a locale and its fallback of 10 seeded namespaces of 5 keys', 'time', 'µs', 1_000 * time(() => seeded.snapshot({ records: true, fallbacks: 'missing' }), { inner: 200 }));
 
   const width = 2_000;
   const wide = new I18n({ parser, log, loaders: [{ locale: 'en', namespace: 'nav', loader: async () => ({ home: 'Home' }) }] });
@@ -294,4 +296,16 @@ it('the SSR hand-off', async () => {
   record(`hydrate() (${n(KEYS)} keys)`, 'time', 'ms', time(() => client.hydrate(envelope), {
     setup: () => { client = new I18n(config); },
   }));
+
+  const fallbackConfig = { parser, log, fallbackLocale: 'en', loaders: [...loaders(half, ['cs']), ...loaders(whole)] };
+  let fallbackClient = new I18n(fallbackConfig);
+
+  for (const fallbacks of ['whole', 'missing'] as const) {
+    const handed = halved.snapshot({ records: true, fallbacks });
+    const label = fallbacks === 'whole' ? '' : `, fallbacks: '${fallbacks}'`;
+
+    record(`hydrate() of a half-translated locale and its fallback${label} (${n(KEYS)} keys)`, 'time', 'ms', time(() => fallbackClient.hydrate(handed), {
+      setup: () => { fallbackClient = new I18n(fallbackConfig); },
+    }));
+  }
 }, TIMEOUT);

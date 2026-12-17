@@ -1157,7 +1157,7 @@ only `en` and `cs`, with `fallbackLocale: 'en'`, makes [`locale`](#locale)
 instance knows a locale (see [`setLocale()`](#setlocalelocale)). A map
 activates the first locale it lists under `'*'` that the config serves.
 
-**⚠️ Performance Impact:** The translations of the current locale and of each of its fallbacks are loaded, so a fallback doubles network/memory usage and a list of two triples it. Use only if necessary; a map keeps a fallback to the locales that need it. A server-rendered page is the exception: the [SSR hand-off](#what-a-fallback-locale-hands-over) sends, of a fallback, only the keys the locales before it lack (unless `fallbacks: 'whole'`), and the browser loads the fallback whole only once another locale is requested.
+**⚠️ Performance Impact:** The translations of the current locale and of each of its fallbacks are loaded, so a fallback doubles network/memory usage and a list of two triples it. Use only if necessary; a map keeps a fallback to the locales that need it. A server-rendered page hands each fallback over whole, unless the [SSR hand-off](#what-a-fallback-locale-hands-over) is asked, with `fallbacks: 'missing'`, for only the keys the locales before it lack — a smaller page for a longer server render — and the browser then loads the fallback whole only once another locale is requested.
 
 **Use Cases:**
 - Gradual translation rollout (new features in English, translate later)
@@ -1901,8 +1901,9 @@ as it does on `t`, and the locales the config names complete `locale` (see
 `l('en', ...)` read the same table.
 
 `l` reads what the instance holds for that locale. After an
-[SSR hand-off](#what-a-fallback-locale-hands-over), a fallback locale holds
-only the keys the active locale lacks until something loads it, so
+[SSR hand-off](#what-a-fallback-locale-hands-over) with `fallbacks: 'missing'`,
+a fallback locale holds only the keys the active locale lacks until something
+loads it, so
 `l('en', key)` on a `cs` page returns the key for a message `cs` translates.
 A page that renders another locale's messages beside the active one loads
 that locale first, without switching to it:
@@ -1913,10 +1914,9 @@ await i18n.loadTranslations('en', route, { activate: false });
 await i18n.loadNamespace('common', 'en');
 ```
 
-Or the server hands the fallback locales over whole, with
-`snapshot({ records: true, fallbacks: 'whole' })` — in [`/kit`](#sveltekit),
-`defineI18n(config, { fallbacks: 'whole' })` — at the cost of the bytes the
-partial hand-off saves.
+Or the server keeps handing the fallback locales over whole, the default:
+leave `fallbacks: 'missing'` out of `snapshot()` — in [`/kit`](#sveltekit),
+out of `defineI18n()` — at the cost of the bytes the partial hand-off saves.
 
 ---
 
@@ -2334,10 +2334,10 @@ Serializes what the instance currently holds for the **active locale** and its
 
 - **`snapshot({ records: true })`** returns an envelope for
   [`hydrate()`](#hydrateenvelope): the data, the loaders that delivered it, the
-  active locale and the route. This is the form to hand to a client. Of a
-  fallback locale it carries [only the keys the page can
-  render](#what-a-fallback-locale-hands-over); with `fallbacks: 'whole'`,
-  every fallback locale whole.
+  active locale and the route. This is the form to hand to a client. It
+  carries every fallback locale whole; with `fallbacks: 'missing'`, of a
+  fallback locale [only the keys the page can
+  render](#what-a-fallback-locale-hands-over).
 - **`snapshot()`** returns the data alone, shaped like
   [`translations`](#translations), every fallback locale whole, for a plain
   hand-off:
@@ -2372,7 +2372,7 @@ What the payload leaves out:
 
 - **Other locales** — only the active locale and its fallbacks are serialized.
 - **The keys of a fallback locale an earlier locale holds**, in the records
-  form unless `fallbacks: 'whole'` — see [below](#what-a-fallback-locale-hands-over).
+  form with `fallbacks: 'missing'` — see [below](#what-a-fallback-locale-hands-over).
 - **A namespace fed by several loaders when one of them can capture [route
   params](#route-params).** The client could not tell which part of the
   namespace each loader delivered, so the next params could not replace theirs.
@@ -2416,17 +2416,35 @@ Data no caching loader feeds — seeded data, a namespace only
 
 #### What a fallback locale hands over
 
-A page renders a key from the first locale of its
-[fallback chain](#fallbacklocaleslocale) that holds it, so of a fallback locale
-the client needs only the keys the locales before it lack.
-`snapshot({ records: true })` hands over exactly those: with `cs` active and
-`en` its fallback, a key both hold travels once, in `cs`, and a fully
-translated `cs` sends nothing of `en`.
+`snapshot({ records: true })` hands every fallback locale over whole, under
+plain records, as 3.5 did, and `hydrate()` treats each as any other load
+record:
 
 ```javascript
 // cs: { common: { greeting: 'Ahoj' } }
 // en: { common: { greeting: 'Hello', farewell: 'Bye' } }
-i18n.snapshot({ records: true });
+i18n.snapshot({ records: true }); // the same as { records: true, fallbacks: 'whole' }
+// {
+//   translations: { cs: { common: { greeting: 'Ahoj' } }, en: { common: { greeting: 'Hello', farewell: 'Bye' } } },
+//   records: [{ id: '…' }, { id: '…' }],
+//   locale: 'cs',
+//   route: '/',
+// }
+```
+
+A page renders a key from the first locale of its
+[fallback chain](#fallbacklocaleslocale) that holds it, so of a fallback locale
+the client needs only the keys the locales before it lack.
+`fallbacks: 'missing'` hands over exactly those: with `cs` active and `en` its
+fallback, a key both hold travels once, in `cs`, and a fully translated `cs`
+sends nothing of `en`. That makes the page's payload smaller and `hydrate()`
+shorter, for the time the server's `snapshot()` spends comparing each
+fallback key with the locales before it on every page render — which is why
+it is opt-in. In [`/kit`](#sveltekit), the option of the same name of
+`defineI18n()` passes it to the page render's snapshot.
+
+```javascript
+i18n.snapshot({ records: true, fallbacks: 'missing' });
 // {
 //   translations: { cs: { common: { greeting: 'Ahoj' } }, en: { common: { farewell: 'Bye' } } },
 //   records: [{ id: '…' }, { id: '…', partial: true }],
@@ -2464,23 +2482,9 @@ it. Until then
 [`l(fallbackLocale, key)`](#llocale-key-params) reads only the keys handed
 over — see there for the remedy.
 
-An app that needs every fallback locale whole on the client from the start —
-it reads `l(fallbackLocale, key)` or `translations[fallbackLocale]` right
-after hydration — passes `fallbacks: 'whole'`. The envelope then carries each
-fallback namespace whole under a plain record, as 3.5 did, and `hydrate()`
-treats it as any other load record. The default is `fallbacks: 'missing'`.
-In [`/kit`](#sveltekit), the option of the same name of `defineI18n()` passes
-it to the page render's snapshot.
-
-```javascript
-i18n.snapshot({ records: true, fallbacks: 'whole' });
-// {
-//   translations: { cs: { common: { greeting: 'Ahoj' } }, en: { common: { greeting: 'Hello', farewell: 'Bye' } } },
-//   records: [{ id: '…' }, { id: '…' }],
-//   locale: 'cs',
-//   route: '/',
-// }
-```
+An app that reads `l(fallbackLocale, key)` or `translations[fallbackLocale]`
+right after hydration keeps the default, `fallbacks: 'whole'`, which hands
+every fallback locale over whole.
 
 ---
 
@@ -2772,13 +2776,13 @@ export { load } from '#lib/i18n.js';
   root layout; anywhere else, it throws.
 
 The option `fallbacks` decides how a page render hands over the fallback
-locales of the active one: `'missing'`, the default, sends of each only
-[the keys the locales before it lack](#what-a-fallback-locale-hands-over);
-`'whole'` sends each whole, for an app that reads `l(fallbackLocale, key)`
-right after hydration.
+locales of the active one: `'whole'`, the default, sends each whole;
+`'missing'` sends of each only
+[the keys the locales before it lack](#what-a-fallback-locale-hands-over),
+a smaller page and a shorter hydration for a longer server render.
 
 ```javascript
-export const { handle, load, use, get } = defineI18n(config, { fallbacks: 'whole' });
+export const { handle, load, use, get } = defineI18n(config, { fallbacks: 'missing' });
 ```
 
 A re-export (`export { load } from '#lib/i18n.js'`) makes SvelteKit's static
@@ -4727,13 +4731,18 @@ and ignored a number; 3.6 reads it as the loader's
 is always stale; 3.6 reads it as [no caching by the core](#no-caching-by-the-core),
 which differs from `0` as that section lists.
 
-**`snapshot({ records: true })` hands over, of a fallback locale, only the keys
-the locales before it lack.** 3.5 sent every fallback's tables whole, so a
-fully translated page carried each message twice. 3.6 sends
+**`snapshot()` takes `fallbacks: 'missing'`, which hands over, of a fallback
+locale, only the keys the locales before it lack.** Nothing changes by
+default: without the option, and with `fallbacks: 'whole'`, every fallback
+locale travels whole under plain records, as in 3.5, so a fully translated
+page carries each message twice. With it, 3.6 sends
 [what the page can render](#what-a-fallback-locale-hands-over) and marks those
 loaders' records `partial: true` (`Snapshot.LoadRecord['partial']`), and
 [`hydrate()`](#hydrateenvelope) holds such a loader back only while the tab
-stays on the envelope's locale. What changes for an app: after hydration,
+stays on the envelope's locale: a smaller payload and a shorter `hydrate()`,
+for a longer `snapshot()` on every page render. In `/kit`,
+`defineI18n(config, { fallbacks: 'missing' })` passes it to the page render's
+snapshot. What changes for an app that opts in: after hydration,
 [`l(fallbackLocale, key)`](#llocale-key-params) and
 `translations[fallbackLocale]` hold only those keys until the fallback is
 loaded — by a switch to it, or by a warm
@@ -4745,11 +4754,7 @@ delivers a namespace again, the fallback's loader of that namespace is
 fetched with it.
 An envelope a 3.5 server made hydrates as before, and a 3.5 client reads a
 3.6 envelope's partial record as a whole one, so both sides of a hand-off
-move to 3.6 together. The plain `snapshot()` is unchanged.
-To keep the 3.5 behaviour, pass `fallbacks: 'whole'`:
-`snapshot({ records: true, fallbacks: 'whole' })`, or in `/kit`
-`defineI18n(config, { fallbacks: 'whole' })`. Every fallback locale then
-travels whole under plain records.
+move to 3.6 before a server opts in. The plain `snapshot()` is unchanged.
 
 ---
 

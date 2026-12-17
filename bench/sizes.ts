@@ -54,10 +54,13 @@ it('the SSR hand-off of a locale and its fallback', async () => {
     await i18n.loadTranslations('cs', '/');
     expect(Object.keys(i18n.translations.en)).toHaveLength(KEYS);
 
-    const snapshot = i18n.snapshot({ records: true });
+    for (const fallbacks of ['whole', 'missing'] as const) {
+      const snapshot = i18n.snapshot({ records: true, fallbacks });
+      const called = fallbacks === 'whole' ? 'snapshot({ records: true })' : `snapshot({ records: true, fallbacks: '${fallbacks}' })`;
 
-    record(`snapshot({ records: true }) of a ${catalogue} locale and its fallback as a page render embeds it (${n(KEYS)} keys)`, 'size', 'B', uneval(snapshot).length);
-    record(`snapshot({ records: true }) of a ${catalogue} locale and its fallback as a prerendered __data.json holds it (${n(KEYS)} keys)`, 'size', 'B', stringify(snapshot).length);
+      record(`${called} of a ${catalogue} locale and its fallback as a page render embeds it (${n(KEYS)} keys)`, 'size', 'B', uneval(snapshot).length);
+      record(`${called} of a ${catalogue} locale and its fallback as a prerendered __data.json holds it (${n(KEYS)} keys)`, 'size', 'B', stringify(snapshot).length);
+    }
   }
 });
 

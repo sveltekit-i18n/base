@@ -934,11 +934,12 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * not split between them. What was seeded into the namespace of a recorded
    * loader, or of one whose routes capture params, travels apart as `seeds`,
    * so it outlives the loader's next fetch there, and reaches the client
-   * where the namespace is left out. With records, a recorded namespace of a
+   * where the namespace is left out. A fallback locale travels whole, unless
+   * `fallbacks: 'missing'` asks for a part: then a recorded namespace of a
    * fallback locale carries only the keys the locales before it lack, as
    * `t()` reads them, and the record of one that lost a key is marked
    * `partial`. One whose loader does not match every route theirs do goes
-   * whole, and so does every one with `fallbacks: 'whole'`.
+   * whole even then.
    */
   snapshot = ((options?: Snapshot.Options) => {
     const withRecords = options?.records === true;
@@ -1023,7 +1024,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     // A custom `preprocess` names the keys `t()` reads itself, so nothing
     // says which of a fallback's an earlier locale holds.
-    const fallbacks = this.#locale === undefined || typeof preprocess === 'function' || options?.fallbacks === 'whole' ? [] : locales.slice(1);
+    const fallbacks = this.#locale === undefined || typeof preprocess === 'function' || options?.fallbacks !== 'missing' ? [] : locales.slice(1);
 
     const feeding = new Map<Loader.Key, Loader.Resolved[]>();
 

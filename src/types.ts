@@ -807,13 +807,14 @@ export namespace Snapshot {
     records?: boolean;
     /**
      * How an envelope hands over the fallback locales of the active one.
-     * `'missing'`, the default, hands of a recorded namespace only the keys
-     * the locales before it lack, and marks its record `partial` where a key
-     * was left out. `'whole'` hands every namespace whole and unmarked, so
+     * `'whole'`, the default, hands every namespace whole and unmarked, so
      * after `hydrate()` the client holds the fallback locale as the server
-     * does: for an app that reads `l(fallbackLocale, key)` or
-     * `translations[fallbackLocale]` before that locale loads again. Ignored
-     * without `records`, whose tables are whole.
+     * does. `'missing'` hands of a recorded namespace only the keys the
+     * locales before it lack, and marks its record `partial` where a key was
+     * left out: a smaller payload and a shorter `hydrate()`, for a longer
+     * `snapshot()`, and an app that reads `l(fallbackLocale, key)` or
+     * `translations[fallbackLocale]` finds only that part until the locale
+     * loads again. Ignored without `records`, whose tables are whole.
      */
     fallbacks?: 'missing' | 'whole';
   };

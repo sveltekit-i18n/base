@@ -100,14 +100,14 @@ export namespace Kit {
     domains?: Domains<Locale>;
     /**
      * How a page render hands over the fallback locales of the active one,
-     * as `snapshot()`'s `fallbacks` option does. `'missing'`, the default,
-     * sends of a fallback locale only the keys the locales before it lack;
-     * `'whole'` sends it whole, so a component that reads
-     * `l(fallbackLocale, key)` after hydration finds every key without a
-     * load of that locale.
+     * as `snapshot()`'s `fallbacks` option does. `'whole'`, the default,
+     * sends it whole, so a component that reads `l(fallbackLocale, key)`
+     * after hydration finds every key without a load of that locale;
+     * `'missing'` sends of a fallback locale only the keys the locales before
+     * it lack, a smaller page for a longer server render.
      *
      * @example
-     * fallbacks: 'whole'
+     * fallbacks: 'missing'
      */
     fallbacks?: Snapshot.Options['fallbacks'];
   };

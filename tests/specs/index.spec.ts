@@ -11071,7 +11071,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
     const calls: Calls = {};
     const client = setup(calls, cs, rest, en);
-    const envelope = server.snapshot({ records: true });
+    const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
     client.hydrate(envelope);
 
@@ -11089,7 +11089,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
   const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-  describe('snapshot({ records: true })', () => {
+  describe('snapshot({ records: true, fallbacks: \'missing\' })', () => {
     it('carries nothing of a fallback whose keys the active locale all holds, and marks its record', async () => {
       const { envelope } = await handOff(CS);
 
@@ -11122,7 +11122,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       await server.loadTranslations('cs', '/');
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations).toEqual({ cs: { common: { title: 'Titulek' } }, en: { extra: { only: 'en' } } });
       expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }, { id: expect.any(String) }]);
@@ -11153,7 +11153,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       await server.loadTranslations('cs', '/');
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations).toEqual({ cs: { common: { a: 'cs a' } }, sk: { common: { b: 'sk b' } }, en: { common: { c: 'en c' } } });
       // Nothing was cut from the first fallback's namespace: it is whole.
@@ -11178,7 +11178,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       await server.loadTranslations('cs', '/i/1');
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations).toEqual({ en: { common: EN } });
       expect(envelope.records).toEqual([{ id: expect.any(String) }]);
@@ -11194,7 +11194,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       await server.loadTranslations('cs', '/');
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations).toEqual({ cs: { common: CS }, en: { extra: { only: 'en' } } });
       expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }, { id: expect.any(String) }]);
@@ -11229,7 +11229,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
         const startsWith = vi.spyOn(String.prototype, 'startsWith');
 
         try {
-          expect(server.snapshot({ records: true }).translations.en).toBeUndefined();
+          expect(server.snapshot({ records: true, fallbacks: 'missing' }).translations.en).toBeUndefined();
 
           return startsWith.mock.calls.length;
         } finally {
@@ -11254,14 +11254,14 @@ describe('i18n partial hand-off of a fallback locale', () => {
       await server.loadTranslations('cs', '/');
       server.addTranslations({ en: { common: { title: 'Seeded', seeded: 'Seed' } } });
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations.en).toEqual({ common: { seeded: 'Seed' } });
       expect(envelope.seeds).toEqual({ en: { common: { title: 'Seeded', seeded: 'Seed' } } });
     });
   });
 
-  describe('fallbacks: \'whole\'', () => {
+  describe('fallbacks: \'whole\', the default', () => {
     it('hands every fallback namespace whole and unmarked', async () => {
       const server = setup({}, CS);
 
@@ -11271,7 +11271,29 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       expect(envelope.translations).toEqual({ cs: { common: CS }, en: { common: EN } });
       expect(envelope.records).toEqual([{ id: expect.any(String) }, { id: expect.any(String) }]);
-      expect(server.snapshot({ records: true, fallbacks: 'missing' })).toEqual(server.snapshot({ records: true }));
+      expect(server.snapshot({ records: true })).toEqual(envelope);
+      expect(server.snapshot({ records: true, fallbacks: 'missing' }).records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }]);
+    });
+
+    it('hands a fallback over whole by default, as a client that reads it right after hydrate() needs', async () => {
+      const server = setup({}, CS_HALF);
+
+      await server.loadTranslations('cs', '/');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope).toEqual(server.snapshot({ records: true, fallbacks: 'whole' }));
+      expect(envelope.translations.en).toEqual({ common: EN });
+      expect((envelope.records ?? []).some((record) => 'partial' in record)).toBe(false);
+
+      const calls: Calls = {};
+      const client = setup(calls, CS_HALF);
+
+      client.hydrate(envelope);
+
+      expect(client.l('en', 'common.title')).toBe('Title');
+      await client.loadTranslations('cs', '/');
+      expect(calls).toEqual({});
     });
 
     it('leaves the plain snapshot as it is', async () => {
@@ -11280,6 +11302,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       await server.loadTranslations('cs', '/');
 
       expect(server.snapshot({ fallbacks: 'whole' })).toEqual(server.snapshot());
+      expect(server.snapshot({ fallbacks: 'missing' })).toEqual(server.snapshot());
       expect(server.snapshot({ fallbacks: 'whole' })).toEqual({ cs: { common: CS }, en: { common: EN } });
     });
 
@@ -11345,7 +11368,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const calls: Calls = {};
       const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
 
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
       await client.setLocale('de');
 
       expect(calls).toEqual({ de: 1, en: 1 });
@@ -11396,7 +11419,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const client = setup(calls, CS);
 
       await client.loadTranslations('en', '/');
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
       await client.setLocale('en');
 
       expect(calls).toEqual({ en: 1 });
@@ -11413,7 +11436,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
       await server.loadTranslations('cs', '/i/1');
 
-      const envelope = server.snapshot({ records: true });
+      const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
       expect(envelope.translations).toEqual({ cs: { common: { title: 'Titulek 1' } }, en: { common: { only: 'en' } } });
       expect(envelope.records).toEqual([
@@ -11450,7 +11473,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const calls: Calls = {};
       const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
 
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
 
       expect(client.t('common.extra')).toBe('E1');
 
@@ -11488,7 +11511,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
 
         const calls: Calls = {};
         const client = build(calls, { extra: false });
-        const envelope = server.snapshot({ records: true });
+        const envelope = server.snapshot({ records: true, fallbacks: 'missing' });
 
         client.hydrate(envelope);
 
@@ -11573,7 +11596,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
         const down = { en: true };
         const client = build(calls, down, en);
 
-        client.hydrate(server.snapshot({ records: true }));
+        client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
         await client.setRoute('/i/2');
 
         expect(calls).toEqual({ en: 1 });
@@ -11617,7 +11640,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const calls: Calls = {};
       const client = build(calls);
 
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
       down.en = true;
       await client.setLocale('en');
 
@@ -11646,7 +11669,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const calls: Calls = {};
       const client = new i18n(config(calls));
 
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
       client.invalidate('en');
       await client.loadTranslations('sk', '/');
 
@@ -11746,7 +11769,7 @@ describe('i18n partial hand-off of a fallback locale', () => {
       const calls: Calls = {};
       const client = setup(calls, CS);
 
-      client.hydrate(server.snapshot({ records: true }));
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'missing' }));
 
       expect(client.t('common.seeded')).toBe('Seed');
 

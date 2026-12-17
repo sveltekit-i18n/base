@@ -353,8 +353,12 @@ repositories:
   records every namespace its data names and hands off the `cache: false`
   loaders of those namespaces. The plain `snapshot()` therefore leaves out a
   namespace none of whose loaders delivered and no hand-off named — its
-  seeded data would otherwise suppress the client's loaders. Of a fallback
-  locale the records form hands off a part: the keys of each recorded
+  seeded data would otherwise suppress the client's loaders. The records form
+  hands every fallback locale whole under plain records, as in 3.5, unless
+  `fallbacks: 'missing'` opts in, for a smaller payload and a shorter
+  `hydrate()` at the cost of the server's `snapshot()`; `/kit` passes
+  `defineI18n()`'s option of that name to the page render's snapshot. Then,
+  of a fallback locale, it hands off a part: the keys of each recorded
   namespace no locale before it in the chain carries in the payload, compared
   as `t()` reads them (`maskOutputKeys` with `prune` where `#preprocess`
   dot-notates, the namespace as one key under `'none'`), its record marked
@@ -372,11 +376,8 @@ repositories:
   so the loader also runs in a load in which a loader of one of them delivers
   its namespace again (`#unloaded`), `#forget` ends the hold of each part cut
   against a delivery it drops (`#unhold`), and a held-back loader that ran
-  and delivered nothing is held back no more. `fallbacks: 'whole'` opts out:
-  every fallback namespace travels whole under a plain record, as in 3.5, and
-  `/kit` passes `defineI18n()`'s option of that name to the page render's
-  snapshot. `/kit`'s `stands` reads only the records, so it snapshots with
-  `'whole'` and skips the cut.
+  and delivered nothing is held back no more. `/kit`'s `stands` reads only
+  the records, so it snapshots with `'whole'` and skips the cut.
 - **A loader receives plain data.** `Loader.Props` holds strings and plain
   objects of strings: the locale, the route, and whatever else a loader is
   handed later. Never an `event`, a `fetch`, or any `@sveltejs/kit` type. That
