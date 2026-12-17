@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { cachedBy, capturesParams, coversRoutes, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -289,6 +289,12 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   #handedOff = new Map<Loader.Resolved, string>();
 
   #handOffPass: { locale?: Config.Locale; route?: string } = {};
+
+  // The loaders a hand-off carried only part of: of a fallback locale's data,
+  // what the locales read before it lack. That part serves the locale it was
+  // cut for alone, so it is no load record: it holds its loader back for those
+  // params while the request is that locale, until the loader delivers.
+  #partial: Map<Loader.Resolved, { signature: string; locale: Config.Locale }> | undefined;
 
   /** When each locale first received data — drives the `cache` expiry. */
   #loadedAt: Translations.LocaleIndexed<number> = Object.create(null);
@@ -649,7 +655,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const epoch = this.#epoch;
     const matching = this.#matchLoaders(resolved, target);
     const key = this.#inflightKey(resolved, target, matching);
-    const requests = this.#unloaded(matching);
+    const requests = this.#unloaded(matching, resolved);
     const fresh = requests.filter(({ loader }) => loader.cache === false);
     const fetching = new Set(this.#fetches);
     const isFresh = ({ request }: Fetch) => fresh.some(({ loader, signature }) => request.loader === loader && request.signature === signature);
@@ -811,7 +817,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /** Drops what is kept of the loaders `covers` names and severs them in flight. */
   #forget(covers: (loader: Loader.Resolved) => boolean): void {
-    [this.#loaderRecords, this.#handedOff, this.#parked, this.#loaderLoadedAt].forEach((kept: Map<Loader.Resolved, unknown> | undefined) => {
+    this.#unhold(covers);
+
+    [this.#loaderRecords, this.#handedOff, this.#partial, this.#parked, this.#loaderLoadedAt].forEach((kept: Map<Loader.Resolved, unknown> | undefined) => {
       kept?.forEach((_, loader) => {
         if (covers(loader)) kept.delete(loader);
       });
@@ -823,11 +831,45 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   }
 
   /**
+   * Ends the hold-back of each part cut against a delivery `covers` names: a
+   * loader of a locale read before the part's own that delivered its
+   * namespace is to deliver it again, with or without the keys the part
+   * leaves to it.
+   */
+  #unhold(covers: (loader: Loader.Resolved) => boolean): void {
+    const partial = this.#partial;
+
+    if (!partial?.size) return;
+
+    const dropped = new Map<Loader.Key, Set<Config.Locale>>();
+
+    this.#deliveries.forEach((_, loader) => {
+      if (!covers(loader)) return;
+
+      const locales = dropped.get(loader.namespace);
+
+      if (locales) locales.add(loader.locale);
+      else dropped.set(loader.namespace, new Set([loader.locale]));
+    });
+
+    partial.forEach(({ locale }, loader) => {
+      const locales = dropped.get(loader.namespace);
+
+      if (!locales) return;
+
+      const chain = [locale, ...this.#fallbacks(locale)];
+
+      if (chain.slice(0, chain.indexOf(loader.locale)).some((earlier) => locales.has(earlier))) partial.delete(loader);
+    });
+  }
+
+  /**
    * Restores the state `snapshot({ records: true })` captured on another
    * instance: its data, its load records, the active locale and the route.
    * A loader named by a record does not run again for the same params — one
-   * with `cache: false` only for the pass the envelope arrived with; data no
-   * record names is displayed but keeps no loader from running. An envelope
+   * with `cache: false` only for the pass the envelope arrived with, and one
+   * whose record is `partial` only while the envelope's locale is requested;
+   * data no record names is displayed but keeps no loader from running. An envelope
    * without `records` is a plain hand-off instead: every namespace its data
    * names keeps its loaders without params from running, and holds one with
    * `cache: false` back for that pass. Nothing
@@ -843,7 +885,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const { translations = {}, records, seeds = {}, locale, route } = envelope;
 
-    if (records) this.#hydrateRecords(translations, records, seeds);
+    if (records) this.#hydrateRecords(translations, records, seeds, locale === undefined ? undefined : this.#resolveLocale(locale));
     else this.#hydratePlain(translations);
 
     this.#handOffPass = { locale, route };
@@ -892,9 +934,13 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * not split between them. What was seeded into the namespace of a recorded
    * loader, or of one whose routes capture params, travels apart as `seeds`,
    * so it outlives the loader's next fetch there, and reaches the client
-   * where the namespace is left out.
+   * where the namespace is left out. With records, a recorded namespace of a
+   * fallback locale carries only the keys the locales before it lack, as
+   * `t()` reads them, and the record of one that lost a key is marked
+   * `partial`. One whose loader does not match every route theirs do goes
+   * whole, and so does every one with `fallbacks: 'whole'`.
    */
-  snapshot = ((options?: { records?: boolean }) => {
+  snapshot = ((options?: Snapshot.Options) => {
     const withRecords = options?.records === true;
 
     const { loaders = [] } = this.#config ?? {};
@@ -962,7 +1008,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     // A loader without an id cannot be named off-process: its data travels as
     // data alone, and the client runs it again.
-    const records = loaders.flatMap((loader): Snapshot.LoadRecord[] => {
+    const recorded = loaders.flatMap((loader) => {
       const { id, locale, namespace } = loader;
       const signature = this.#loaderRecords.get(loader);
 
@@ -970,30 +1016,113 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       if ((stripped.get(locale) ?? []).some((key) => isNamespaceKey(key, namespace))) return [];
 
-      return [signature ? { id, signature } : { id }];
+      return [{ loader, record: signature ? { id, signature } : { id } }];
     });
+
+    const { preprocess } = this.#config ?? {};
+
+    // A custom `preprocess` names the keys `t()` reads itself, so nothing
+    // says which of a fallback's an earlier locale holds.
+    const fallbacks = this.#locale === undefined || typeof preprocess === 'function' || options?.fallbacks === 'whole' ? [] : locales.slice(1);
+
+    const feeding = new Map<Loader.Key, Loader.Resolved[]>();
+
+    if (fallbacks.length) {
+      loaders.forEach((loader) => {
+        const fed = feeding.get(loader.namespace);
+
+        if (fed) fed.push(loader);
+        else feeding.set(loader.namespace, [loader]);
+      });
+    }
+
+    // A part serves only while its loader can run again with every loader of
+    // an earlier locale that delivers its namespace again, which may drop a
+    // key: a namespace goes whole unless its loaders match every route theirs do.
+    const reducible = new Map<Config.Locale, Map<Loader.Key, boolean>>();
+
+    recorded.forEach(({ loader: { locale, namespace, routes } }) => {
+      if (!fallbacks.includes(locale)) return;
+
+      const earlier = locales.slice(0, locales.indexOf(locale));
+      const covers = (feeding.get(namespace) ?? []).every((other) => !earlier.includes(other.locale) || coversRoutes(routes, other.routes));
+      const names = reducible.get(locale) ?? new Map<Loader.Key, boolean>();
+
+      reducible.set(locale, names.set(namespace, covers && names.get(namespace) !== false));
+    });
+
+    // Only what the payload carries of an earlier locale counts: the client
+    // would miss a key of a namespace left out until that namespace loads.
+    const carried = (locale: Config.Locale) => {
+      const table = hasOwn(translations, locale) ? read<Translations.Input>(this.#translations, locale) : undefined;
+
+      return table ? [{ table, left: [...(omitted.get(locale) ?? []), ...(stripped.get(locale) ?? [])] }] : [];
+    };
+
+    const cut = new Map<Config.Locale, Set<Loader.Key>>();
+
+    const handed = fallbacks.reduce<Translations.SerializedTranslations>((acc, locale) => {
+      const data = read<Record<string, unknown>>(acc, locale);
+      const names = reducible.get(locale);
+
+      if (!data || !names) return acc;
+
+      const earlier = locales.slice(0, locales.indexOf(locale)).flatMap(carried);
+      const lost = new Set<Loader.Key>();
+
+      const lacking = Object.fromEntries(Object.entries(data).flatMap(([key, value]) => {
+        if (names.get(key) !== true) return [[key, value]];
+
+        // Decided once per namespace: only a namespace left out below this
+        // one is told from a key at each leaf.
+        const tables = earlier.flatMap(({ table, left }) => (left.some((namespace) => isNamespaceKey(key, namespace))
+          ? []
+          : [{ table, below: left.filter((namespace) => namespace !== key && isNamespaceKey(namespace, key)) }]));
+        const held = {
+          has: (leaf: string) => tables.some(({ table, below }) => read(table, leaf) !== undefined && !below.some((namespace) => isNamespaceKey(leaf, namespace))),
+        };
+
+        // Without dot notation `t()` reads the namespace as one key.
+        const rest = dotNotates(preprocess) ? maskOutputKeys(value, held, key, preprocess === 'preserveArrays', true) : held.has(key) ? undefined : value;
+
+        if (!Object.is(rest, value)) lost.add(key);
+
+        return rest === undefined ? [] : [[key, rest]];
+      }));
+
+      if (lost.size) cut.set(locale, lost);
+
+      if (Object.keys(lacking).length) return { ...acc, [locale]: lacking };
+
+      return Object.fromEntries(Object.entries(acc).filter(([kept]) => kept !== locale));
+    }, translations);
+
+    // A namespace nothing was cut from is handed whole, as any record.
+    const records = recorded.map(({ loader: { locale, namespace }, record }): Snapshot.LoadRecord => (
+      cut.get(locale)?.has(namespace) ? { ...record, partial: true } : record
+    ));
 
     // The client takes a recorded namespace whole as its loader's delivery,
     // and loads one left out where params can change itself, so what was
     // seeded into either travels apart: the seed has to outlive the delivery
     // the next fetch replaces there as it does here.
-    const recorded = new Set(records.map(({ id }) => id));
+    const named = new Set(records.map(({ id }) => id));
 
     const seeds = omitProtoKeys(this.#externalOf(loaders.filter(
-      ({ id, locale, routes }) => omitted.has(locale) && locale !== '__proto__' && (capturesParams(routes) || (id !== null && recorded.has(id))),
+      ({ id, locale, routes }) => omitted.has(locale) && locale !== '__proto__' && (capturesParams(routes) || (id !== null && named.has(id))),
     ))) as Translations.SerializedTranslations;
 
     return {
-      translations,
+      translations: handed,
       records,
       ...(Object.keys(seeds).length ? { seeds } : {}),
       ...(this.#locale === undefined ? {} : { locale: this.#locale }),
       ...(this.#route === undefined ? {} : { route: this.#route }),
     };
   }) as {
-    (options?: { records?: false }): Translations.SerializedTranslations;
-    (options: { records: true }): Snapshot.Envelope;
-    (options?: { records?: boolean }): Translations.SerializedTranslations | Snapshot.Envelope;
+    (options?: Snapshot.Options & { records?: false }): Translations.SerializedTranslations;
+    (options: Snapshot.Options & { records: true }): Snapshot.Envelope;
+    (options?: Snapshot.Options): Translations.SerializedTranslations | Snapshot.Envelope;
   };
 
   /**
@@ -1324,12 +1453,15 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * so that it outlives a delivery. A record naming no loader of this config
    * is dropped, and its loader runs again.
    */
-  #hydrateRecords(translations: Translations.SerializedTranslations, records: Snapshot.LoadRecord[], seeds: Translations.SerializedTranslations): void {
+  #hydrateRecords(translations: Translations.SerializedTranslations, records: Snapshot.LoadRecord[], seeds: Translations.SerializedTranslations, served: Config.Locale | undefined): void {
     const { loaders = [] } = this.#config ?? {};
 
     const named = new Map(loaders.flatMap((loader) => (loader.id === null ? [] : [[loader.id, loader] as const])));
 
-    const deliveries = records.flatMap(({ id, signature = '' }): Delivery[] => {
+    const parts: Delivery[] = [];
+
+    const deliveries = records.flatMap((record): Delivery[] => {
+      const { id, signature = '' } = record;
       const loader = named.get(id);
 
       if (!loader) {
@@ -1338,22 +1470,41 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
         return [];
       }
 
-      return [{ loader, signature, data: read(read(translations, loader.locale), loader.namespace) ?? {} }];
+      const delivery = { loader, signature, data: read(read(translations, loader.locale), loader.namespace) ?? {} };
+
+      if (record.partial !== true) return [delivery];
+
+      parts.push(delivery);
+
+      return [];
     });
+
+    // What a loader delivered here whole is not replaced by a part.
+    const partial = parts.filter(({ loader }) => !this.#loaderRecords.has(loader));
 
     // Under the data: it holds the seeds of the namespaces it carries already.
     this.#mergeTranslations(seeds);
     this.#mergeTranslations(translations);
 
-    deliveries.forEach((delivery) => {
-      this.#record(delivery);
+    deliveries.forEach((delivery) => this.#record(delivery));
 
-      if (delivery.loader.cache === false) this.#handedOff.set(delivery.loader, delivery.signature);
+    // The loader's delivery, which its next fetch replaces, and no record.
+    partial.forEach((delivery) => {
+      this.#deliveries.delete(delivery.loader);
+      this.#deliveries.set(delivery.loader, delivery);
+
+      if (served !== undefined) (this.#partial ??= new Map()).set(delivery.loader, { signature: delivery.signature, locale: served });
+    });
+
+    const carried = [...deliveries, ...parts];
+
+    carried.forEach(({ loader, signature }) => {
+      if (loader.cache === false) this.#handedOff.set(loader, signature);
     });
 
     const external = Object.keys(translations).reduce<Translations.SerializedTranslations>((acc, locale) => {
       const rest = Object.fromEntries(Object.entries(read(translations, locale) ?? {}).filter(
-        ([key]) => !deliveries.some(({ loader }) => loader.locale === locale && loader.namespace === key),
+        ([key]) => !carried.some(({ loader }) => loader.locale === locale && loader.namespace === key),
       ));
 
       return Object.keys(rest).length ? { ...acc, [locale]: rest } : acc;
@@ -1362,6 +1513,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     this.#keepExternal(external);
     this.#keepExternal(seeds);
     this.#stampHandOff(handOffNames(translations, loaders), deliveries.map(({ loader }) => loader));
+
+    // A part starts the window the whole would have, even where it is empty.
+    this.#stamp(partial.map(({ loader }) => loader));
   }
 
   /** Records `delivery` as its loader's; what was parked for its params is older. */
@@ -1370,6 +1524,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     this.#deliveries.delete(delivery.loader);
     this.#deliveries.set(delivery.loader, delivery);
     this.#loaderRecords.set(delivery.loader, delivery.signature);
+    this.#partial?.delete(delivery.loader);
 
     if (this.#parked.get(delivery.loader)?.signature === delivery.signature) this.#parked.delete(delivery.loader);
   }
@@ -1658,7 +1813,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       if (params) return [{ loader, params, signature: paramsSignature(params) }];
 
-      return this.#loaderRecords.has(loader) ? [] : [{ loader, params: {}, signature: '' }];
+      return this.#loaderRecords.has(loader) || this.#partial?.get(loader)?.locale === sanitizedLocale ? [] : [{ loader, params: {}, signature: '' }];
     });
   }
 
@@ -1859,7 +2014,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     if (!locale || route === undefined) return;
 
     const matching = this.#matchLoaders(locale, route);
-    const missing = this.#unloaded(matching).filter(({ loader, signature }) => loader.cache !== false || this.#loaderRecords.get(loader) !== signature);
+    const missing = this.#unloaded(matching, locale).filter(({ loader, signature }) => loader.cache !== false
+      || (this.#loaderRecords.get(loader) !== signature && !this.#heldBack(loader, signature, locale)));
 
     if (!missing.length) {
       const key = this.#inflightKey(locale, route, matching);
@@ -1894,23 +2050,67 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     void this.#stand(call, this.#load(locale, route, call));
   }
 
+  /** Whether the part a hand-off carried of `loader` serves a request of `locale` for the params of `signature`. */
+  #heldBack(loader: Loader.Resolved, signature: string, locale: Config.Locale): boolean {
+    const held = this.#partial?.get(loader);
+
+    return held !== undefined && held.locale === locale && held.signature === signature;
+  }
+
   /**
    * The matching loaders a load has to run: all but those whose own record
    * holds the params the route yields now. A namespace a plain hand-off
    * delivered stands in for the record of a loader without params that has
    * none.
    * A loader with `cache: false` runs unless a hand-off serves it: its record
-   * only names what it delivered.
+   * only names what it delivered. A loader a hand-off carried part of is held
+   * back for a request of the locale that part was cut for, and runs for any
+   * other, and with a loader of a locale read before its own that delivers
+   * its namespace again.
    */
-  #unloaded(matching: LoadRequest[]): LoadRequest[] {
-    return matching.filter(({ loader, signature }) => {
-      if (loader.cache === false) return this.#handedOff.get(loader) !== signature;
+  #unloaded(matching: LoadRequest[], locale: Config.Locale): LoadRequest[] {
+    const unloaded = matching.filter(({ loader, signature }) => {
+      const held = this.#heldBack(loader, signature, locale);
+
+      if (loader.cache === false) return this.#handedOff.get(loader) !== signature || (this.#partial?.has(loader) === true && !held);
 
       if (this.#parked.get(loader)?.signature === signature) return false;
 
       if (this.#loaderRecords.has(loader)) return this.#loaderRecords.get(loader) !== signature;
 
+      if (held) return false;
+
       return signature !== '' || !(read<Loader.Key[]>(this.#namespaceRecords, loader.locale) || []).includes(loader.namespace);
+    });
+
+    if (!this.#partial?.size) return unloaded;
+
+    // A part was cut against what the locales read before its own held then:
+    // where one of them delivers its namespace again, which may drop a key,
+    // the loader runs with it and both land together.
+    const chain = [locale, ...this.#fallbacks(locale)];
+    const again = new Map<Loader.Key, number>();
+
+    unloaded.forEach(({ loader }) => {
+      if (!this.#deliveries.has(loader)) return;
+
+      const place = chain.indexOf(loader.locale);
+
+      if (place < (again.get(loader.namespace) ?? Infinity)) again.set(loader.namespace, place);
+    });
+
+    if (!again.size) return unloaded;
+
+    const fetched = new Set(unloaded);
+
+    return matching.filter((request) => {
+      if (fetched.has(request)) return true;
+
+      const { loader, signature } = request;
+
+      return (again.get(loader.namespace) ?? Infinity) < chain.indexOf(loader.locale)
+        && this.#heldBack(loader, signature, locale)
+        && this.#parked.get(loader)?.signature !== signature;
     });
   }
 
@@ -2006,7 +2206,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * fetched.
    */
   #loadSelection(locale: Config.Locale, route: string, key: string, selected: LoadRequest[], calls: Call[], preload?: Preload): Promise<void> {
-    const unloaded = this.#unloaded(selected);
+    const unloaded = this.#unloaded(selected, locale);
     const answered = preload ? this.#answered(preload, unloaded) : [];
     const requests = answered.length ? unloaded.filter((request) => !answered.some((answer) => answer.request === request)) : unloaded;
     const handed = answered
@@ -2301,6 +2501,20 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       }
 
       this.#release(entry);
+
+      // A loader held back for this request that ran and delivered nothing
+      // is held back no more, so the next trigger runs it.
+      if (this.#partial?.size) {
+        const partial = this.#partial;
+        const delivered = new Set(deliveries.map(({ loader }) => loader));
+
+        requests.forEach(({ loader, signature }) => {
+          if (delivered.has(loader) || !this.#heldBack(loader, signature, locale)) return;
+
+          partial.delete(loader);
+          this.#handedOff.delete(loader);
+        });
+      }
 
       if (undone) this.#settleUndo(undone);
 

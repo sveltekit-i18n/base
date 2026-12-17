@@ -247,6 +247,19 @@ it('the SSR hand-off', async () => {
 
   record(`snapshot({ records: true }) (${n(KEYS)} keys)`, 'time', 'ms', time(() => server.snapshot({ records: true })));
 
+  const whole = table(KEYS, 'namespaces');
+  const half = Object.fromEntries(Object.entries(whole).map(([namespace, keys]) => [
+    namespace,
+    Object.fromEntries(Object.entries(keys as Record<string, string>).filter((_, index) => index % 2 === 0)),
+  ]));
+  const halved = new I18n({ parser, log, fallbackLocale: 'en', loaders: [...loaders(half, ['cs']), ...loaders(whole)] });
+
+  await halved.loadTranslations('cs', '/');
+
+  expect(Object.keys(halved.translations.cs)).toHaveLength(KEYS / 2);
+
+  record(`snapshot({ records: true }) of a half-translated locale and its fallback (${n(KEYS)} keys)`, 'time', 'ms', time(() => halved.snapshot({ records: true })));
+
   // Seeded namespaces a loader also delivers, so each is a table the merge built.
   const five = (prefix: string) => Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`k${i}`, `${prefix}${i}`]));
   const namespaces = Array.from({ length: 10 }, (_, i) => `ns${i}`);

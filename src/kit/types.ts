@@ -98,6 +98,18 @@ export namespace Kit {
      * domains: localeDomains({ 'https://example.com': ['en', 'de'], 'https://example.cz': 'cs' })
      */
     domains?: Domains<Locale>;
+    /**
+     * How a page render hands over the fallback locales of the active one,
+     * as `snapshot()`'s `fallbacks` option does. `'missing'`, the default,
+     * sends of a fallback locale only the keys the locales before it lack;
+     * `'whole'` sends it whole, so a component that reads
+     * `l(fallbackLocale, key)` after hydration finds every key without a
+     * load of that locale.
+     *
+     * @example
+     * fallbacks: 'whole'
+     */
+    fallbacks?: Snapshot.Options['fallbacks'];
   };
 
   /**

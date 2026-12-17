@@ -11038,6 +11038,727 @@ describe('i18n hydrate', () => {
   });
 });
 
+describe('i18n partial hand-off of a fallback locale', () => {
+  type Calls = Record<string, number>;
+
+  const EN = { title: 'Title', nested: { a: 'A', b: 'B' }, list: ['x', 'y'] };
+  const CS = { title: 'Titulek', nested: { a: 'Á', b: 'Bé' }, list: ['iks', 'ypsilon'] };
+  const CS_HALF = { title: 'Titulek', nested: { a: 'Á' }, list: ['iks'] };
+
+  const counted = (calls: Calls, locale: string, data: Translations.Input, rest: Record<string, unknown> = {}) => ({
+    namespace: 'common',
+    locale,
+    loader: async () => {
+      calls[locale] = (calls[locale] ?? 0) + 1;
+
+      return data;
+    },
+    ...rest,
+  });
+
+  const setup = (calls: Calls, cs: Translations.Input = CS_HALF, rest: Partial<Config.T> = {}, en: Record<string, unknown> = {}) => new i18n({
+    parser: valueParser,
+    log,
+    fallbackLocale: 'en',
+    loaders: [counted(calls, 'en', EN, en), counted(calls, 'cs', cs)],
+    ...rest,
+  });
+
+  const handOff = async (cs: Translations.Input = CS_HALF, rest: Partial<Config.T> = {}, en: Record<string, unknown> = {}) => {
+    const server = setup({}, cs, rest, en);
+
+    await server.loadTranslations('cs', '/');
+
+    const calls: Calls = {};
+    const client = setup(calls, cs, rest, en);
+    const envelope = server.snapshot({ records: true });
+
+    client.hydrate(envelope);
+
+    return { server, client, calls, envelope };
+  };
+
+  const clocked = async (run: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  describe('snapshot({ records: true })', () => {
+    it('carries nothing of a fallback whose keys the active locale all holds, and marks its record', async () => {
+      const { envelope } = await handOff(CS);
+
+      expect(envelope.translations).toEqual({ cs: { common: CS } });
+      expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }]);
+      expect(() => devalue.stringify(envelope)).not.toThrow();
+    });
+
+    it('carries exactly the keys the active locale lacks, as dot notation reads them', async () => {
+      const { envelope } = await handOff();
+
+      expect(envelope.translations).toEqual({ cs: { common: CS_HALF }, en: { common: { nested: { b: 'B' }, list: { 1: 'y' } } } });
+    });
+
+    it('keeps or drops an array whole under `preserveArrays`', async () => {
+      const { envelope } = await handOff(CS_HALF, { preprocess: 'preserveArrays' });
+      const { envelope: listless } = await handOff({ title: 'Titulek' }, { preprocess: 'preserveArrays' });
+
+      expect(envelope.translations.en).toEqual({ common: { nested: { b: 'B' } } });
+      expect(listless.translations.en).toEqual({ common: { nested: EN.nested, list: EN.list } });
+    });
+
+    it('keeps or drops a namespace whole under `preprocess: \'none\'`, which reads it as one key', async () => {
+      const loaders = (calls: Calls) => [
+        counted(calls, 'en', EN),
+        { ...counted(calls, 'en', { only: 'en' }), namespace: 'extra' },
+        counted(calls, 'cs', { title: 'Titulek' }),
+      ];
+      const server = new i18n({ parser: valueParser, log, fallbackLocale: 'en', preprocess: 'none', loaders: loaders({}) });
+
+      await server.loadTranslations('cs', '/');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations).toEqual({ cs: { common: { title: 'Titulek' } }, en: { extra: { only: 'en' } } });
+      expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }, { id: expect.any(String) }]);
+    });
+
+    it('reduces nothing under a custom `preprocess`, whose keys it cannot name', async () => {
+      const { envelope, client, calls } = await handOff(CS, { preprocess: (input: any) => toDotNotation(input) });
+
+      expect(envelope.translations).toEqual({ cs: { common: CS }, en: { common: EN } });
+      expect(envelope.records).toEqual([{ id: expect.any(String) }, { id: expect.any(String) }]);
+
+      await client.setLocale('en');
+
+      expect(calls).toEqual({});
+    });
+
+    it('walks the chain in order: a later fallback keeps a key only when every locale before it lacks it', async () => {
+      const server = new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: { cs: ['sk', 'en'] },
+        loaders: [
+          counted({}, 'en', { a: 'en a', b: 'en b', c: 'en c' }),
+          counted({}, 'sk', { b: 'sk b' }),
+          counted({}, 'cs', { a: 'cs a' }),
+        ],
+      });
+
+      await server.loadTranslations('cs', '/');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations).toEqual({ cs: { common: { a: 'cs a' } }, sk: { common: { b: 'sk b' } }, en: { common: { c: 'en c' } } });
+      // Nothing was cut from the first fallback's namespace: it is whole.
+      expect(envelope.records).toEqual([
+        { id: expect.any(String), partial: true },
+        { id: expect.any(String) },
+        { id: expect.any(String) },
+      ]);
+    });
+
+    it('does not count a key of a namespace it leaves out for the earlier locale', async () => {
+      const server = new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: 'en',
+        loaders: [
+          counted({}, 'en', EN),
+          counted({}, 'cs', { title: 'Titulek' }),
+          counted({}, 'cs', { nested: { a: 'Á' } }, { routes: [/^\/i\/(?<id>\d+)$/] }),
+        ],
+      });
+
+      await server.loadTranslations('cs', '/i/1');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations).toEqual({ en: { common: EN } });
+      expect(envelope.records).toEqual([{ id: expect.any(String) }]);
+    });
+
+    it('hands a fallback\'s namespace no earlier locale holds a key of whole, as any record', async () => {
+      const loaders = (calls: Calls) => [
+        counted(calls, 'en', EN),
+        { ...counted({}, 'en', { only: 'en' }), namespace: 'extra', loader: async () => { calls.extra = (calls.extra ?? 0) + 1; return { only: 'en' }; } },
+        counted(calls, 'cs', CS),
+      ];
+      const server = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders({}) });
+
+      await server.loadTranslations('cs', '/');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations).toEqual({ cs: { common: CS }, en: { extra: { only: 'en' } } });
+      expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }, { id: expect.any(String) }]);
+
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
+
+      client.hydrate(envelope);
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.rawTranslations.en).toEqual({ common: EN, extra: { only: 'en' } });
+    });
+
+    it('decides which namespaces an earlier locale holds once per namespace, not once per key', async () => {
+      // Every namespace test of a snapshot goes through `startsWith`.
+      const tests = async (keys: number) => {
+        const data = Object.fromEntries(Array.from({ length: keys }, (_, index) => [`k${index}`, 'v']));
+        const server = new i18n({
+          parser: valueParser,
+          log,
+          fallbackLocale: 'en',
+          loaders: [
+            counted({}, 'en', data),
+            counted({}, 'cs', data),
+            ...Array.from({ length: 50 }, (_, index) => ({ ...counted({}, 'cs', {}, { routes: [/^\/i\/(?<id>\d+)$/] }), namespace: `left${index}` })),
+          ],
+        });
+
+        await server.loadTranslations('cs', '/');
+
+        const startsWith = vi.spyOn(String.prototype, 'startsWith');
+
+        try {
+          expect(server.snapshot({ records: true }).translations.en).toBeUndefined();
+
+          return startsWith.mock.calls.length;
+        } finally {
+          startsWith.mockRestore();
+        }
+      };
+      const [half, full] = [await tests(100), await tests(200)];
+
+      expect(half).toBeGreaterThan(0);
+      expect(full - half).toBeLessThan(100);
+    });
+
+    it('leaves the plain snapshot whole', async () => {
+      const { server } = await handOff(CS);
+
+      expect(server.snapshot()).toEqual({ cs: { common: CS }, en: { common: EN } });
+    });
+
+    it('carries a fallback\'s seed apart, whole', async () => {
+      const server = setup({}, CS);
+
+      await server.loadTranslations('cs', '/');
+      server.addTranslations({ en: { common: { title: 'Seeded', seeded: 'Seed' } } });
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations.en).toEqual({ common: { seeded: 'Seed' } });
+      expect(envelope.seeds).toEqual({ en: { common: { title: 'Seeded', seeded: 'Seed' } } });
+    });
+  });
+
+  describe('fallbacks: \'whole\'', () => {
+    it('hands every fallback namespace whole and unmarked', async () => {
+      const server = setup({}, CS);
+
+      await server.loadTranslations('cs', '/');
+
+      const envelope = server.snapshot({ records: true, fallbacks: 'whole' });
+
+      expect(envelope.translations).toEqual({ cs: { common: CS }, en: { common: EN } });
+      expect(envelope.records).toEqual([{ id: expect.any(String) }, { id: expect.any(String) }]);
+      expect(server.snapshot({ records: true, fallbacks: 'missing' })).toEqual(server.snapshot({ records: true }));
+    });
+
+    it('leaves the plain snapshot as it is', async () => {
+      const server = setup({}, CS);
+
+      await server.loadTranslations('cs', '/');
+
+      expect(server.snapshot({ fallbacks: 'whole' })).toEqual(server.snapshot());
+      expect(server.snapshot({ fallbacks: 'whole' })).toEqual({ cs: { common: CS }, en: { common: EN } });
+    });
+
+    it('reads every fallback key after hydrate(), a key the active locale holds included, and fetches nothing', async () => {
+      const server = setup({}, CS_HALF);
+
+      await server.loadTranslations('cs', '/');
+
+      const calls: Calls = {};
+      const client = setup(calls, CS_HALF);
+
+      client.hydrate(server.snapshot({ records: true, fallbacks: 'whole' }));
+
+      expect(client.l('en', 'common.title')).toBe('Title');
+      expect(client.l('en', 'common.nested.a')).toBe('A');
+      expect(client.t('common.nested.b')).toBe('B');
+
+      await client.loadTranslations('cs', '/');
+      await client.setLocale('en');
+
+      expect(calls).toEqual({});
+      expect(client.translations.en).toEqual(server.translations.en);
+    });
+  });
+
+  describe('hydrate()', () => {
+    it('holds the fallback\'s loader back for the locale the envelope names, and reads the handed keys', async () => {
+      const { client, calls } = await handOff();
+
+      await client.loadTranslations('cs', '/');
+      await client.setRoute('/other');
+
+      expect(calls).toEqual({});
+      expect(client.t('common.title')).toBe('Titulek');
+      expect(client.t('common.nested.b')).toBe('B');
+      expect(client.t('common.list.1')).toBe('y');
+      expect(client.l('en', 'common.nested.b')).toBe('B');
+      expect(client.l('en', 'common.title')).toBe('common.title');
+    });
+
+    it('runs the fallback\'s loaders on a switch to it, which shows its whole catalogue', async () => {
+      const { client, calls } = await handOff(CS);
+
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.locale).toBe('en');
+      expect(client.rawTranslations.en).toEqual({ common: EN });
+      expect(client.t('common.title')).toBe('Title');
+
+      await client.setLocale('cs');
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+    });
+
+    it('runs the fallback\'s loaders for another locale that falls back to it', async () => {
+      const loaders = (calls: Calls) => [counted(calls, 'en', EN), counted(calls, 'cs', CS), counted(calls, 'de', { title: 'Titel' })];
+      const server = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders({}) });
+
+      await server.loadTranslations('cs', '/');
+
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
+
+      client.hydrate(server.snapshot({ records: true }));
+      await client.setLocale('de');
+
+      expect(calls).toEqual({ de: 1, en: 1 });
+      expect(client.t('common.nested.a')).toBe('A');
+    });
+
+    it('holds a loader back for `loadNamespace()` of the active locale, and runs it for the fallback', async () => {
+      const { client, calls } = await handOff();
+
+      await client.loadNamespace('common');
+
+      expect(calls).toEqual({});
+
+      await client.loadNamespace('common', 'en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.l('en', 'common.title')).toBe('Title');
+    });
+
+    it('fetches the fallback whole on a warm load of it', async () => {
+      const { client, calls } = await handOff(CS);
+
+      await client.loadTranslations('en', '/', { activate: false });
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.locale).toBe('cs');
+      expect(client.l('en', 'common.title')).toBe('Title');
+    });
+
+    it('writes no record for the fallback\'s loaders', async () => {
+      const { client } = await handOff();
+
+      expect(client.snapshot({ records: true }).records).toEqual([{ id: expect.any(String) }]);
+      expect(client.snapshot()).toEqual({ cs: { common: CS_HALF } });
+
+      await client.setLocale('en');
+
+      expect(client.snapshot({ records: true }).records).toEqual([{ id: expect.any(String) }]);
+      expect(client.snapshot({ records: true }).translations).toEqual({ en: { common: EN } });
+    });
+
+    it('keeps what a loader delivered here whole', async () => {
+      const server = setup({}, CS);
+
+      await server.loadTranslations('cs', '/');
+
+      const calls: Calls = {};
+      const client = setup(calls, CS);
+
+      await client.loadTranslations('en', '/');
+      client.hydrate(server.snapshot({ records: true }));
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.rawTranslations.en).toEqual({ common: EN });
+    });
+
+    it('holds a loader back for the recorded params alone', async () => {
+      const routes = [/^\/i\/(?<id>\d+)$/];
+      const loaders = (calls: Calls) => [
+        { ...counted(calls, 'en', {}, { routes }), loader: async ({ params }: Loader.Props) => { calls.en = (calls.en ?? 0) + 1; return { title: `Title ${params.id}`, only: 'en' }; } },
+        { ...counted(calls, 'cs', {}, { routes }), loader: async ({ params }: Loader.Props) => { calls.cs = (calls.cs ?? 0) + 1; return { title: `Titulek ${params.id}` }; } },
+      ];
+      const server = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders({}) });
+
+      await server.loadTranslations('cs', '/i/1');
+
+      const envelope = server.snapshot({ records: true });
+
+      expect(envelope.translations).toEqual({ cs: { common: { title: 'Titulek 1' } }, en: { common: { only: 'en' } } });
+      expect(envelope.records).toEqual([
+        { id: expect.any(String), signature: paramsSignature({ id: '1' }), partial: true },
+        { id: expect.any(String), signature: paramsSignature({ id: '1' }) },
+      ]);
+
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
+
+      client.hydrate(envelope);
+      await client.loadTranslations('cs', '/i/1');
+
+      expect(calls).toEqual({});
+
+      await client.setRoute('/i/2');
+
+      expect(calls).toEqual({ cs: 1, en: 1 });
+      expect(client.rawTranslations.en).toEqual({ common: { title: 'Title 2', only: 'en' } });
+    });
+
+    it('runs the fallback\'s loader with a loader of the active locale that delivers its namespace again', async () => {
+      const routes = [/^\/i\/(?<id>\d+)$/];
+      const loaders = (calls: Calls) => [
+        counted(calls, 'en', { title: 'Title', extra: 'Extra' }),
+        { ...counted(calls, 'en', { only: 'en' }), namespace: 'other' },
+        { ...counted(calls, 'cs', {}, { routes }), loader: async ({ params }: Loader.Props) => (params.id === '1' ? { title: 'T1', extra: 'E1' } : { title: 'T2' }) },
+        { ...counted(calls, 'cs', { only: 'cs' }), namespace: 'other' },
+      ];
+      const server = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders({}) });
+
+      await server.loadTranslations('cs', '/i/1');
+
+      const calls: Calls = {};
+      const client = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: loaders(calls) });
+
+      client.hydrate(server.snapshot({ records: true }));
+
+      expect(client.t('common.extra')).toBe('E1');
+
+      await client.setRoute('/i/2');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.t('common.extra')).toBe('Extra');
+      expect(client.l('en', 'other.only')).toBe('other.only');
+    });
+
+    // The earlier locale's loader delivers `common` without `extra` once the
+    // client asks: on the server it held it.
+    const shrinking = (cs: Record<string, unknown>, en: Record<string, unknown>) => {
+      const build = (calls: Calls, held: { extra: boolean }) => new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: 'en',
+        loaders: [
+          counted(calls, 'en', { title: 'Title', extra: 'Extra' }, en),
+          {
+            ...counted(calls, 'cs', {}, cs),
+            loader: async () => {
+              calls.cs = (calls.cs ?? 0) + 1;
+
+              return held.extra ? { title: 'T', extra: 'E' } : { title: 'T' };
+            },
+          },
+        ],
+      });
+
+      return async (route: string) => {
+        const server = build({}, { extra: true });
+
+        await server.loadTranslations('cs', route);
+
+        const calls: Calls = {};
+        const client = build(calls, { extra: false });
+        const envelope = server.snapshot({ records: true });
+
+        client.hydrate(envelope);
+
+        return { client, calls, envelope };
+      };
+    };
+
+    it('reads a key the active locale\'s loader drops on a route the fallback\'s loader does not match', async () => {
+      const { client, calls, envelope } = await shrinking({ cache: false }, { routes: ['/a'] })('/a');
+
+      expect(envelope.translations.en).toEqual({ common: { title: 'Title', extra: 'Extra' } });
+      expect(envelope.records).toEqual([{ id: expect.any(String) }, { id: expect.any(String) }]);
+      expect(client.t('common.extra')).toBe('E');
+
+      await client.setRoute('/b');
+
+      expect(calls).toEqual({ cs: 1 });
+      expect(client.t('common.extra')).toBe('Extra');
+    });
+
+    it('reads a key the active locale\'s loader drops for other params on a route the fallback\'s loader does not match', async () => {
+      const { client, calls } = await shrinking({ routes: [/^\/(?<slug>\w+)$/] }, { routes: ['/a'] })('/a');
+
+      await client.setRoute('/b');
+
+      expect(calls).toEqual({ cs: 1 });
+      expect(client.t('common.extra')).toBe('Extra');
+    });
+
+    it('hands a part of a fallback whose loader matches every route the earlier locale\'s does, and runs it with that one', async () => {
+      const { client, calls, envelope } = await shrinking({ cache: false, routes: ['/a', /^\/b$/] }, { routes: [/^\/b$/, '/c', '/a'] })('/a');
+
+      expect(envelope.translations.en).toBeUndefined();
+      expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }]);
+
+      await client.setRoute('/b');
+
+      expect(calls).toEqual({ cs: 1, en: 1 });
+      expect(client.t('common.extra')).toBe('Extra');
+    });
+
+    it('reads a key the active locale\'s loader drops at a `loadNamespace()` off its routes, once invalidated', async () => {
+      const { client, calls, envelope } = await shrinking({ routes: ['/a'] }, { routes: ['/a'] })('/a');
+
+      expect(envelope.translations.en).toBeUndefined();
+
+      await client.setRoute('/z');
+      client.invalidate('cs');
+      await client.loadNamespace('common');
+
+      expect(calls).toEqual({ cs: 1, en: 1 });
+      expect(client.t('common.extra')).toBe('Extra');
+    });
+
+    it('runs the fallback\'s loader on the next trigger once its fetch with the active locale\'s failed', async () => {
+      const routes = [/^\/i\/(?<id>\d+)$/];
+      const build = (calls: Calls, down: { en: boolean }, en: Record<string, unknown> = {}) => new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: 'en',
+        loaders: [
+          {
+            ...counted(calls, 'en', {}, en),
+            loader: async () => {
+              calls.en = (calls.en ?? 0) + 1;
+
+              if (down.en) throw new Error('offline');
+
+              return { title: 'Title', extra: 'Extra' };
+            },
+          },
+          { ...counted(calls, 'cs', {}, { routes }), loader: async ({ params }: Loader.Props) => (params.id === '1' ? { title: 'T1', extra: 'E1' } : { title: 'T2' }) },
+        ],
+      });
+
+      for (const en of [{}, { cache: false }]) {
+        const server = build({}, { en: false }, en);
+
+        await server.loadTranslations('cs', '/i/1');
+
+        const calls: Calls = {};
+        const down = { en: true };
+        const client = build(calls, down, en);
+
+        client.hydrate(server.snapshot({ records: true }));
+        await client.setRoute('/i/2');
+
+        expect(calls).toEqual({ en: 1 });
+        expect(client.t('common.extra')).toBe('common.extra');
+
+        down.en = false;
+        await client.loadTranslations('cs', '/i/2');
+
+        expect(calls).toEqual({ en: 2 });
+        expect(client.t('common.extra')).toBe('Extra');
+      }
+    });
+
+    it('activates the fallback with the part when its loader fails on a switch to it, and runs it on the next trigger', async () => {
+      const down = { en: true };
+      const build = (calls: Calls) => new i18n({
+        parser: valueParser,
+        log,
+        fallbackLocale: 'en',
+        loaders: [
+          {
+            ...counted(calls, 'en', {}),
+            loader: async () => {
+              calls.en = (calls.en ?? 0) + 1;
+
+              if (down.en) throw new Error('offline');
+
+              return EN;
+            },
+          },
+          counted(calls, 'cs', CS_HALF),
+        ],
+      });
+
+      down.en = false;
+
+      const server = build({});
+
+      await server.loadTranslations('cs', '/');
+
+      const calls: Calls = {};
+      const client = build(calls);
+
+      client.hydrate(server.snapshot({ records: true }));
+      down.en = true;
+      await client.setLocale('en');
+
+      expect(client.locale).toBe('en');
+      expect(client.t('common.nested.b')).toBe('B');
+      expect(client.t('common.title')).toBe('common.title');
+
+      down.en = false;
+      await client.loadTranslations('en', '/');
+
+      expect(calls).toEqual({ en: 2 });
+      expect(client.t('common.title')).toBe('Title');
+    });
+
+    it('does not run a fallback\'s loader with a loader of a locale read after it', async () => {
+      const loaders = (calls: Calls) => [
+        counted(calls, 'en', { a: 'en a', b: 'en b', c: 'en c' }),
+        counted(calls, 'cs', { a: 'cs a', b: 'cs b' }),
+        counted(calls, 'sk', { a: 'sk a' }),
+      ];
+      const config = (calls: Calls) => ({ parser: valueParser, log, fallbackLocale: { sk: ['cs', 'en'] }, loaders: loaders(calls) });
+      const server = new i18n(config({}));
+
+      await server.loadTranslations('sk', '/');
+
+      const calls: Calls = {};
+      const client = new i18n(config(calls));
+
+      client.hydrate(server.snapshot({ records: true }));
+      client.invalidate('en');
+      await client.loadTranslations('sk', '/');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.t('common.c')).toBe('en c');
+
+      client.invalidate('sk');
+      await client.loadTranslations('sk', '/');
+
+      expect(calls).toEqual({ en: 1, sk: 1, cs: 1 });
+    });
+
+    it('holds a `cache: false` loader back for the pass, and runs it on a switch to the fallback', async () => {
+      const { client, calls, envelope } = await handOff(CS, {}, { cache: false });
+
+      expect(envelope.records).toEqual([{ id: expect.any(String), partial: true }, { id: expect.any(String) }]);
+
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({});
+      expect(client.snapshot({ records: true }).records).toEqual([{ id: expect.any(String) }]);
+
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.t('common.title')).toBe('Title');
+    });
+
+    it('runs a `cache: false` loader on a warm load of the fallback within the pass', async () => {
+      const { client, calls } = await handOff(CS, {}, { cache: false });
+
+      await client.loadNamespace('common', 'en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.l('en', 'common.title')).toBe('Title');
+    });
+
+    it('starts the `cache` window the whole table would have, even with nothing of the fallback handed', () => clocked(async () => {
+      const { client, calls } = await handOff(CS, { cache: 1000 });
+
+      pass(999);
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({});
+
+      pass(1);
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({ cs: 1, en: 1 });
+      expect(client.rawTranslations.en).toEqual({ common: EN });
+    }));
+
+    it('starts the window of a loader that has its own', () => clocked(async () => {
+      const { client, calls } = await handOff(CS, {}, { cache: 500 });
+
+      pass(499);
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({});
+
+      pass(1);
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({ en: 1 });
+    }));
+
+    it('drops the hold-back at `invalidate()`', async () => {
+      const { client, calls } = await handOff(CS);
+
+      client.invalidate('en');
+      await client.loadTranslations('cs', '/');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.rawTranslations.en).toEqual({ common: EN });
+    });
+
+    it('fetches the fallback whole at a `preload()` of it, whose token serves the switch', async () => {
+      const { client, calls } = await handOff(CS);
+
+      const preloaded = await client.preload('en', '/');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.locale).toBe('cs');
+
+      await client.loadTranslations('en', '/', { preloaded });
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.t('common.title')).toBe('Title');
+    });
+
+    it('keeps a fallback\'s seed through the hand-off and the loader\'s next fetch', async () => {
+      const server = setup({}, CS);
+
+      await server.loadTranslations('cs', '/');
+      server.addTranslations({ en: { common: { seeded: 'Seed' } } });
+
+      const calls: Calls = {};
+      const client = setup(calls, CS);
+
+      client.hydrate(server.snapshot({ records: true }));
+
+      expect(client.t('common.seeded')).toBe('Seed');
+
+      await client.setLocale('en');
+
+      expect(calls).toEqual({ en: 1 });
+      expect(client.t('common.seeded')).toBe('Seed');
+      expect(client.t('common.title')).toBe('Title');
+    });
+  });
+});
+
 describe('i18n destroy', () => {
   it('discards an in-flight load and clears the loading flag', async () => {
     let calls = 0;
@@ -11649,6 +12370,14 @@ describe('type inference', () => {
 });
 
 describe('utils', () => {
+  it('`maskOutputKeys` drops a branch that lost every leaf when asked to prune', () => {
+    const keys = new Set(['ns.a', 'ns.d.g', 'ns.h.0']);
+
+    expect(maskOutputKeys({ a: 'x', d: { g: 'z' }, h: ['v'], e: {} }, keys, 'ns', false, true)).toEqual({ e: {} });
+    expect(maskOutputKeys({ a: 'x', d: { g: 'z' } }, keys, 'ns', false, true)).toBeUndefined();
+    expect(maskOutputKeys({ a: 'x', d: { g: 'z' } }, keys, 'ns')).toEqual({ d: {} });
+  });
+
   it('`maskOutputKeys` drops the leaves whose dot-notated key is taken', () => {
     const keys = new Set(['ns.a', 'ns.b.c', 'ns.d', 'ns.e.f']);
 

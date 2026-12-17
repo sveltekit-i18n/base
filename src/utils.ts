@@ -875,14 +875,15 @@ export const maskTranslations = (target: any, source: any): any => {
 // `preserveArrays`, an array is walked as `toDotNotation` walks it, and one
 // that lost an item keeps the others under their indexes. What lost nothing is
 // returned as it is, and an array that lost no item and holds nothing but its
-// items stays one.
-export const maskOutputKeys = (target: any, keys: ReadonlySet<string>, prefix: string, preserveArrays = false): any => {
+// items stays one. With `prune`, a branch that lost every leaf is gone too,
+// which dot notation never reads.
+export const maskOutputKeys = (target: any, keys: Pick<ReadonlySet<string>, 'has'>, prefix: string, preserveArrays = false, prune = false): any => {
   const walked = Array.isArray(target) ? !preserveArrays : isMergeable(target);
 
   if (!walked) return keys.has(prefix) ? undefined : target;
 
   const entries = Object.keys(target).flatMap((key) => {
-    const masked = maskOutputKeys(read(target, key), keys, `${prefix}.${key}`, preserveArrays);
+    const masked = maskOutputKeys(read(target, key), keys, `${prefix}.${key}`, preserveArrays, prune);
 
     return masked === undefined ? [] : [[key, masked] as const];
   });
@@ -892,6 +893,8 @@ export const maskOutputKeys = (target: any, keys: ReadonlySet<string>, prefix: s
 
     if (Array.isArray(target) && entries.every(([key], index) => key === `${index}`)) return entries.map(([, value]) => value);
   }
+
+  if (prune && !entries.length) return undefined;
 
   return Object.fromEntries(entries);
 };
@@ -1190,6 +1193,17 @@ const namesGroups = (input: Loader.Route): boolean => {
 
 /** Whether any of `routes` can yield params. */
 export const capturesParams = (routes: readonly Loader.Route[] | undefined): boolean => !!routes?.some(namesGroups);
+
+const sameRoute = (one: Loader.Route, other: Loader.Route): boolean => one === other
+  || (one instanceof RegExp && other instanceof RegExp && one.source === other.source && one.flags === other.flags);
+
+/**
+ * Whether a loader of `covering` routes matches every route one of `routes`
+ * does, read off what the two state: no routes match every route, and a route
+ * is covered by itself or by a pattern of its source and flags.
+ */
+export const coversRoutes = (covering: readonly Loader.Route[] | undefined, routes: readonly Loader.Route[] | undefined): boolean => covering === undefined
+  || (routes !== undefined && routes.every((route) => covering.some((own) => sameRoute(own, route))));
 
 // Keyed on the params alone, not the route: two routes yielding the same params
 // describe the same data. Stable in key order, and '' for none, so a loader

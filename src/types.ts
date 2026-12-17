@@ -793,9 +793,30 @@ export namespace Snapshot {
   /**
    * A loader that delivered on the instance a snapshot was taken of: its
    * `Loader.Resolved.id`, and the signature of the route params it delivered
-   * for – left out when its routes captured none.
+   * for – left out when its routes captured none. `partial` marks a loader of
+   * a fallback locale of whose data the envelope carries only the keys the
+   * locales read before it lack, where they hold any: `hydrate()` displays
+   * that part and holds the loader back while the locale the envelope names
+   * is requested, and the loader runs once any other locale is.
    */
-  export type LoadRecord = { id: string; signature?: string };
+  export type LoadRecord = { id: string; signature?: string; partial?: true };
+
+  /** What `snapshot()` takes. */
+  export type Options = {
+    /** Return an envelope for `hydrate()`, with the records of the loaders that delivered, instead of the bare tables. */
+    records?: boolean;
+    /**
+     * How an envelope hands over the fallback locales of the active one.
+     * `'missing'`, the default, hands of a recorded namespace only the keys
+     * the locales before it lack, and marks its record `partial` where a key
+     * was left out. `'whole'` hands every namespace whole and unmarked, so
+     * after `hydrate()` the client holds the fallback locale as the server
+     * does: for an app that reads `l(fallbackLocale, key)` or
+     * `translations[fallbackLocale]` before that locale loads again. Ignored
+     * without `records`, whose tables are whole.
+     */
+    fallbacks?: 'missing' | 'whole';
+  };
 
   /**
    * What `snapshot({ records: true })` returns and `hydrate()` applies. Plain
@@ -807,7 +828,11 @@ export namespace Snapshot {
    * `snapshot()` with the server's `i18n.locale`.
    */
   export type Envelope = {
-    /** What the instance held for its active locale and the fallback locale, shaped like `config.translations`. */
+    /**
+     * What the instance held for its active locale and its fallback locales,
+     * shaped like `config.translations`. Of a fallback locale's namespace
+     * whose record is `partial`, only the keys the locales before it lack.
+     */
     translations: Translations.SerializedTranslations;
     /**
      * The loaders that delivered, which `hydrate()` keeps from running again

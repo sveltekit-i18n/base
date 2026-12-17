@@ -22,6 +22,8 @@ export type Shared = {
    * a hand-off holds back for the rest of the render.
    */
   handOver: () => boolean;
+  /** `Kit.Options['fallbacks']`, which the page render's snapshot takes. */
+  fallbacks: Kit.Options['fallbacks'];
 };
 
 export type ServerHalf = {

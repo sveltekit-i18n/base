@@ -34,6 +34,33 @@ it('the SSR hand-off', async () => {
   record(`snapshot({ records: true }) as a prerendered __data.json holds it (${n(KEYS)} keys)`, 'size', 'B', stringify(snapshot).length);
 });
 
+it('the SSR hand-off of a locale and its fallback', async () => {
+  const whole = table(KEYS, 'namespaces');
+  // Tables of its own: `devalue` writes an object two locales share once.
+  const complete = table(KEYS, 'namespaces');
+  const half = Object.fromEntries(Object.entries(complete).map(([namespace, keys]) => [
+    namespace,
+    Object.fromEntries(Object.entries(keys as Record<string, string>).filter((_, index) => index % 2 === 0)),
+  ]));
+
+  for (const [catalogue, active] of [['complete', complete], ['half-translated', half]] as const) {
+    const i18n = new I18n({
+      parser,
+      log,
+      fallbackLocale: 'en',
+      loaders: [...loaders(active, ['cs']), ...loaders(whole)],
+    });
+
+    await i18n.loadTranslations('cs', '/');
+    expect(Object.keys(i18n.translations.en)).toHaveLength(KEYS);
+
+    const snapshot = i18n.snapshot({ records: true });
+
+    record(`snapshot({ records: true }) of a ${catalogue} locale and its fallback as a page render embeds it (${n(KEYS)} keys)`, 'size', 'B', uneval(snapshot).length);
+    record(`snapshot({ records: true }) of a ${catalogue} locale and its fallback as a prerendered __data.json holds it (${n(KEYS)} keys)`, 'size', 'B', stringify(snapshot).length);
+  }
+});
+
 /**
  * What a browser bundle of `entry`, or of the `names` an app imports from it,
  * ships, minified: built by Vite with the Svelte plugin, as a SvelteKit app

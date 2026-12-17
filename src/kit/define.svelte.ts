@@ -330,7 +330,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   // The route the core loads: the one SvelteKit renders, in one spelling.
   const canonical: Shared['canonical'] = (url) => routedPathname(served(url));
 
-  const server = serverHalf({ create, negotiate, locales, basePath: config.basePath, canonical, handOver: () => resolved().handOver });
+  const server = serverHalf({ create, negotiate, locales, basePath: config.basePath, canonical, handOver: () => resolved().handOver, fallbacks: options.fallbacks });
 
   // Browser only: the tab's instance, the server's answer at the last commit,
   // the switch under way, what the last commit waits on, how many commits
@@ -377,7 +377,8 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
 
     if (!expected) return false;
 
-    const envelope = i18n.snapshot({ records: true });
+    // Only the records are read, which the fallbacks' keys do not change.
+    const envelope = i18n.snapshot({ records: true, fallbacks: 'whole' });
 
     return envelope.route === path && JSON.stringify(envelope.records) === JSON.stringify(expected);
   });

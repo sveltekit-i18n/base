@@ -1157,7 +1157,7 @@ only `en` and `cs`, with `fallbackLocale: 'en'`, makes [`locale`](#locale)
 instance knows a locale (see [`setLocale()`](#setlocalelocale)). A map
 activates the first locale it lists under `'*'` that the config serves.
 
-**⚠️ Performance Impact:** The translations of the current locale and of each of its fallbacks are loaded, so a fallback doubles network/memory usage and a list of two triples it. Use only if necessary; a map keeps a fallback to the locales that need it.
+**⚠️ Performance Impact:** The translations of the current locale and of each of its fallbacks are loaded, so a fallback doubles network/memory usage and a list of two triples it. Use only if necessary; a map keeps a fallback to the locales that need it. A server-rendered page is the exception: the [SSR hand-off](#what-a-fallback-locale-hands-over) sends, of a fallback, only the keys the locales before it lack (unless `fallbacks: 'whole'`), and the browser loads the fallback whole only once another locale is requested.
 
 **Use Cases:**
 - Gradual translation rollout (new features in English, translate later)
@@ -1900,6 +1900,24 @@ as it does on `t`, and the locales the config names complete `locale` (see
 ([`sanitizeLocales`](#sanitizelocales)), so by default `l('EN', ...)` and
 `l('en', ...)` read the same table.
 
+`l` reads what the instance holds for that locale. After an
+[SSR hand-off](#what-a-fallback-locale-hands-over), a fallback locale holds
+only the keys the active locale lacks until something loads it, so
+`l('en', key)` on a `cs` page returns the key for a message `cs` translates.
+A page that renders another locale's messages beside the active one loads
+that locale first, without switching to it:
+
+```javascript
+await i18n.loadTranslations('en', route, { activate: false });
+// or one namespace of it
+await i18n.loadNamespace('common', 'en');
+```
+
+Or the server hands the fallback locales over whole, with
+`snapshot({ records: true, fallbacks: 'whole' })` — in [`/kit`](#sveltekit),
+`defineI18n(config, { fallbacks: 'whole' })` — at the cost of the bytes the
+partial hand-off saves.
+
 ---
 
 ### `locale`
@@ -2302,9 +2320,12 @@ i18n.addTranslations({
 **Type:**
 
 ```typescript
-(options?: { records?: false }) => Record<string, any>
-(options: { records: true }) => Snapshot.Envelope
-(options?: { records?: boolean }) => Record<string, any> | Snapshot.Envelope
+(options?: Snapshot.Options & { records?: false }) => Record<string, any>
+(options: Snapshot.Options & { records: true }) => Snapshot.Envelope
+(options?: Snapshot.Options) => Record<string, any> | Snapshot.Envelope
+
+// Snapshot.Options
+{ records?: boolean; fallbacks?: 'missing' | 'whole' }
 ```
 
 Serializes what the instance currently holds for the **active locale** and its
@@ -2313,9 +2334,13 @@ Serializes what the instance currently holds for the **active locale** and its
 
 - **`snapshot({ records: true })`** returns an envelope for
   [`hydrate()`](#hydrateenvelope): the data, the loaders that delivered it, the
-  active locale and the route. This is the form to hand to a client.
+  active locale and the route. This is the form to hand to a client. Of a
+  fallback locale it carries [only the keys the page can
+  render](#what-a-fallback-locale-hands-over); with `fallbacks: 'whole'`,
+  every fallback locale whole.
 - **`snapshot()`** returns the data alone, shaped like
-  [`translations`](#translations), for a plain hand-off:
+  [`translations`](#translations), every fallback locale whole, for a plain
+  hand-off:
   `hydrate({ translations })` keeps every loader without route params of every
   namespace it names from running, and holds a
   [`cache: false`](#cache-optional) one back for the pass it arrived with.
@@ -2346,6 +2371,8 @@ or for a plain hand-off the data of `snapshot()` with the server's
 What the payload leaves out:
 
 - **Other locales** — only the active locale and its fallbacks are serialized.
+- **The keys of a fallback locale an earlier locale holds**, in the records
+  form unless `fallbacks: 'whole'` — see [below](#what-a-fallback-locale-hands-over).
 - **A namespace fed by several loaders when one of them can capture [route
   params](#route-params).** The client could not tell which part of the
   namespace each loader delivered, so the next params could not replace theirs.
@@ -2387,6 +2414,74 @@ and so does a loader's [own](#a-window-per-loader).
 Data no caching loader feeds — seeded data, a namespace only
 [`cache: false`](#cache-optional) loaders feed — starts none.
 
+#### What a fallback locale hands over
+
+A page renders a key from the first locale of its
+[fallback chain](#fallbacklocaleslocale) that holds it, so of a fallback locale
+the client needs only the keys the locales before it lack.
+`snapshot({ records: true })` hands over exactly those: with `cs` active and
+`en` its fallback, a key both hold travels once, in `cs`, and a fully
+translated `cs` sends nothing of `en`.
+
+```javascript
+// cs: { common: { greeting: 'Ahoj' } }
+// en: { common: { greeting: 'Hello', farewell: 'Bye' } }
+i18n.snapshot({ records: true });
+// {
+//   translations: { cs: { common: { greeting: 'Ahoj' } }, en: { common: { farewell: 'Bye' } } },
+//   records: [{ id: '…' }, { id: '…', partial: true }],
+//   locale: 'cs',
+//   route: '/',
+// }
+```
+
+- A key is compared as `t()` reads it: a dot-notated leaf under
+  [`preprocess: 'full'`](#preprocess) and `'preserveArrays'` (which keeps a
+  list as one key), and a whole namespace under `'none'`. With a custom
+  `preprocess` function the keys are the function's own, so every fallback
+  travels whole, unmarked.
+- Only the namespaces of a **recorded** loader are reduced, and the record of
+  one that lost a key is marked `partial: true`. A namespace no earlier locale
+  holds a key of travels whole, under a plain record. Seeded data travels as
+  it does otherwise, and so does a namespace no record names.
+- A namespace is reduced only where its loader matches every route the
+  loaders of that namespace for the earlier locales do — it has no `routes`,
+  or lists each of theirs: the same string, a pattern of the same source and
+  flags, or the same function. Otherwise it travels whole: the browser could
+  not run it again on a route where one of theirs delivers without a key it
+  had.
+- A key counts as held by an earlier locale only where the payload carries it
+  there: a namespace [the payload leaves out](#snapshotoptions) of the active
+  locale hides nothing of a fallback.
+- The server's own instance is untouched: it still holds every table whole.
+
+On the client, [`hydrate()`](#hydrateenvelope) displays the part and keeps the
+loader from running while the tab stays on the locale the envelope names. The
+loader runs, and delivers the locale whole, as soon as anything else asks for
+it: a switch to that locale or to any other locale that falls back on it, a
+warm load of it, or a [`loadNamespace()`](#loadnamespacenamespace-locale) of
+it. Until then
+[`l(fallbackLocale, key)`](#llocale-key-params) reads only the keys handed
+over — see there for the remedy.
+
+An app that needs every fallback locale whole on the client from the start —
+it reads `l(fallbackLocale, key)` or `translations[fallbackLocale]` right
+after hydration — passes `fallbacks: 'whole'`. The envelope then carries each
+fallback namespace whole under a plain record, as 3.5 did, and `hydrate()`
+treats it as any other load record. The default is `fallbacks: 'missing'`.
+In [`/kit`](#sveltekit), the option of the same name of `defineI18n()` passes
+it to the page render's snapshot.
+
+```javascript
+i18n.snapshot({ records: true, fallbacks: 'whole' });
+// {
+//   translations: { cs: { common: { greeting: 'Ahoj' } }, en: { common: { greeting: 'Hello', farewell: 'Bye' } } },
+//   records: [{ id: '…' }, { id: '…' }],
+//   locale: 'cs',
+//   route: '/',
+// }
+```
+
 ---
 
 ### `hydrate(envelope?)`
@@ -2405,6 +2500,22 @@ hand-off](#server-side-rendering):
   as it would after a load.
   One with [`cache: false`](#cache-optional) is held back only for the pass the
   envelope arrived with;
+- a loader whose record is **`partial`** — one of a fallback locale, of which
+  the envelope carries [only the keys the locales before it
+  lack](#what-a-fallback-locale-hands-over) — is held back for the same params
+  while the locale the envelope names is the one requested. It is no load
+  record: a request for any other locale, a warm load or a
+  [`loadNamespace()`](#loadnamespacenamespace-locale) of the loader's own
+  locale runs it, and what it delivers replaces the part. It also runs when a
+  loader of a locale read before its own delivers the same namespace again —
+  for new route params, as a loader with `cache: false`, or after its `cache`
+  window or an [`invalidate()`](#invalidatelocale-namespace) — since the part
+  was cut against what that locale held and nothing says, before the loader
+  answers, whether it still holds each key: the two are fetched together, so
+  the first such delivery costs one fetch of the fallback's namespace. A
+  held-back loader that fails when it runs is held back no more, and the next
+  trigger runs it again. An envelope without `locale` holds no such loader
+  back;
 - what the server seeded — with
   [`addTranslations()`](#addtranslationstranslations), say — into the
   namespace of a recorded loader, or of one whose routes capture params,
@@ -2659,6 +2770,16 @@ export { load } from '#lib/i18n.js';
   throws.
 - **`get()`** returns the instance `use()` provided, in any component below the
   root layout; anywhere else, it throws.
+
+The option `fallbacks` decides how a page render hands over the fallback
+locales of the active one: `'missing'`, the default, sends of each only
+[the keys the locales before it lack](#what-a-fallback-locale-hands-over);
+`'whole'` sends each whole, for an app that reads `l(fallbackLocale, key)`
+right after hydration.
+
+```javascript
+export const { handle, load, use, get } = defineI18n(config, { fallbacks: 'whole' });
+```
 
 A re-export (`export { load } from '#lib/i18n.js'`) makes SvelteKit's static
 analysis of page options give up on that file and, in the root layout, on every
@@ -4605,6 +4726,30 @@ and ignored a number; 3.6 reads it as the loader's
 `number | false`. JavaScript that passed `false` got `0` in 3.5, a window that
 is always stale; 3.6 reads it as [no caching by the core](#no-caching-by-the-core),
 which differs from `0` as that section lists.
+
+**`snapshot({ records: true })` hands over, of a fallback locale, only the keys
+the locales before it lack.** 3.5 sent every fallback's tables whole, so a
+fully translated page carried each message twice. 3.6 sends
+[what the page can render](#what-a-fallback-locale-hands-over) and marks those
+loaders' records `partial: true` (`Snapshot.LoadRecord['partial']`), and
+[`hydrate()`](#hydrateenvelope) holds such a loader back only while the tab
+stays on the envelope's locale. What changes for an app: after hydration,
+[`l(fallbackLocale, key)`](#llocale-key-params) and
+`translations[fallbackLocale]` hold only those keys until the fallback is
+loaded — by a switch to it, or by a warm
+`loadTranslations(fallbackLocale, route, { activate: false })` — and the
+first switch to a fallback locale fetches it, where 3.5 had it on the page;
+should that fetch fail, the locale is shown with the keys handed over until
+the next trigger loads it. The first time the active locale's loader
+delivers a namespace again, the fallback's loader of that namespace is
+fetched with it.
+An envelope a 3.5 server made hydrates as before, and a 3.5 client reads a
+3.6 envelope's partial record as a whole one, so both sides of a hand-off
+move to 3.6 together. The plain `snapshot()` is unchanged.
+To keep the 3.5 behaviour, pass `fallbacks: 'whole'`:
+`snapshot({ records: true, fallbacks: 'whole' })`, or in `/kit`
+`defineI18n(config, { fallbacks: 'whole' })`. Every fallback locale then
+travels whole under plain records.
 
 ---
 

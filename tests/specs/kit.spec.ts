@@ -547,13 +547,14 @@ describe('/kit', () => {
     });
 
     it('reads a fallbackLocale map: the tables of the locale\'s list on a page render, and `*` as the default without defaultLocale', async () => {
-      const loaders = ['en', 'cs', 'sk', 'de'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({ greeting: locale }) }));
+      const loaders = ['en', 'cs', 'sk', 'de'].map((locale) => ({ locale, namespace: 'common', loader: async () => ({ greeting: locale, [locale]: locale }) }));
       const config = { loaders, fallbackLocale: { SK: ['cs', 'en'], '*': ['pl', 'cs'] } };
 
       const page = await setup(config).load(serverEvent('/', { lang: 'sk' }));
 
       expect(page.i18n.locale).toBe('sk');
-      expect(Object.keys(page.i18n.translations ?? {}).sort()).toEqual(['cs', 'en', 'sk']);
+      // Of a fallback, the keys the locales before it lack.
+      expect(page.i18n.translations).toEqual({ sk: { common: { greeting: 'sk', sk: 'sk' } }, cs: { common: { cs: 'cs' } }, en: { common: { en: 'en' } } });
       expect((await setup(config).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('cs');
       expect((await setup({ ...config, defaultLocale: 'de' }).load(serverEvent('/', { lang: 'fr', isDataRequest: true }))).i18n.locale).toBe('de');
     });
@@ -722,6 +723,52 @@ describe('/kit', () => {
       expect(data.i18n.translations.cs).toEqual({ common: { greeting: 'common cs' }, about: { greeting: 'about cs' } });
       expect(data.i18n.snapshot({ records: true })).toEqual(serverData.i18n);
       expect(calls).toEqual(['cs:common:/about', 'cs:about:/about']);
+    });
+
+    it('sends, of a fallback locale, the keys the active locale lacks, and renders both passes whole', async () => {
+      const runs: string[] = [];
+      const catalogue = (locale: string, data: Record<string, string>) => ({
+        locale, namespace: 'common', loader: () => { runs.push(locale); return Promise.resolve(data); },
+      });
+      const { load } = setup({
+        fallbackLocale: 'en',
+        loaders: [catalogue('cs', { greeting: 'Ahoj' }), catalogue('en', { greeting: 'Hello', farewell: 'Bye' })],
+      });
+      const serverData = await load(serverEvent('/'));
+
+      expect(serverData.i18n.translations).toEqual({ cs: { common: { greeting: 'Ahoj' } }, en: { common: { farewell: 'Bye' } } });
+      expect(serverData.i18n.records?.map((record) => record.partial)).toEqual([undefined, true]);
+
+      // The pass of the same request renders from the instance that loaded both tables.
+      const { i18n } = await load(universalEvent('/', serverData));
+
+      expect([i18n.t('common.greeting'), i18n.t('common.farewell'), i18n.l('en', 'common.greeting')]).toEqual(['Ahoj', 'Bye', 'Hello']);
+
+      // A pass that hydrates the payload renders the same page and fetches nothing.
+      const hydrated = await load(universalEvent('/', wire(serverData)));
+
+      expect([hydrated.i18n.t('common.greeting'), hydrated.i18n.t('common.farewell')]).toEqual(['Ahoj', 'Bye']);
+      expect(runs).toEqual(['cs', 'en']);
+    });
+
+    it('sends a fallback locale whole with `fallbacks: \'whole\'`', async () => {
+      const runs: string[] = [];
+      const catalogue = (locale: string, data: Record<string, string>) => ({
+        locale, namespace: 'common', loader: () => { runs.push(locale); return Promise.resolve(data); },
+      });
+      const { load } = setup({
+        fallbackLocale: 'en',
+        loaders: [catalogue('cs', { greeting: 'Ahoj' }), catalogue('en', { greeting: 'Hello', farewell: 'Bye' })],
+      }, { fallbacks: 'whole' });
+      const serverData = await load(serverEvent('/'));
+
+      expect(serverData.i18n.translations).toEqual({ cs: { common: { greeting: 'Ahoj' } }, en: { common: { greeting: 'Hello', farewell: 'Bye' } } });
+      expect(serverData.i18n.records?.map((record) => record.partial)).toEqual([undefined, undefined]);
+
+      const hydrated = await load(universalEvent('/', wire(serverData)));
+
+      expect([hydrated.i18n.t('common.farewell'), hydrated.i18n.l('en', 'common.greeting')]).toEqual(['Bye', 'Hello']);
+      expect(runs).toEqual(['cs', 'en']);
     });
 
     it('hands the server branch\'s instance to one pass only', async () => {
@@ -909,6 +956,37 @@ describe('/kit', () => {
       expect(second.i18n).toBe(first.i18n);
       void unmount(component);
       expect(wiring.calls.filter((call) => call.startsWith('cs:common'))).toEqual([]);
+    });
+
+    it('loads a fallback locale whole once the tab switches to it, after a hand-off of the keys the active locale lacks', async () => {
+      const runs: string[] = [];
+      const loaders = (ran: string[]) => [
+        { locale: 'cs', namespace: 'common', loader: () => { ran.push('cs'); return Promise.resolve({ greeting: 'Ahoj' }); } },
+        { locale: 'en', namespace: 'common', loader: () => { ran.push('en'); return Promise.resolve({ greeting: 'Hello', farewell: 'Bye' }); } },
+      ];
+      const rendered = new I18n({ parser: valueParser, fallbackLocale: 'en', loaders: loaders([]) });
+
+      await rendered.loadTranslations('cs', '/');
+
+      const envelope = rendered.snapshot({ records: true });
+
+      expect(envelope.translations.en).toEqual({ common: { farewell: 'Bye' } });
+
+      const wiring = setup({ fallbackLocale: 'en', loaders: loaders(runs) });
+      const data = cell<object>(await wiring.load(universalEvent('/', wire({ i18n: envelope }))));
+      const { component } = mountLayout(wiring, data);
+      const { i18n } = data.current as { i18n: any };
+
+      expect([i18n.t('common.greeting'), i18n.t('common.farewell')]).toEqual(['Ahoj', 'Bye']);
+      await vi.waitFor(() => expect(i18n.loading).toBe(false));
+      expect(runs).toEqual([]);
+
+      await i18n.setLocale('en');
+      flushSync();
+      expect(runs).toEqual(['en']);
+      expect([i18n.t('common.greeting'), i18n.t('common.farewell')]).toEqual(['Hello', 'Bye']);
+      expect(document.documentElement.lang).toBe('en');
+      void unmount(component);
     });
 
     it('keeps <html dir> in sync with the active locale', async () => {

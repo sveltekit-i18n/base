@@ -353,7 +353,30 @@ repositories:
   records every namespace its data names and hands off the `cache: false`
   loaders of those namespaces. The plain `snapshot()` therefore leaves out a
   namespace none of whose loaders delivered and no hand-off named — its
-  seeded data would otherwise suppress the client's loaders.
+  seeded data would otherwise suppress the client's loaders. Of a fallback
+  locale the records form hands off a part: the keys of each recorded
+  namespace no locale before it in the chain carries in the payload, compared
+  as `t()` reads them (`maskOutputKeys` with `prune` where `#preprocess`
+  dot-notates, the namespace as one key under `'none'`), its record marked
+  `partial: true` where a key was cut, and plain where none was; a custom
+  `preprocess` names its own keys, so there every fallback travels whole, as
+  it does in the plain form. So does a namespace whose loader does not match
+  every route the earlier locales' loaders of it do (`coversRoutes`, read off
+  what the routes state): the client could not run it again where one of
+  those delivers without a key it had. `hydrate()` makes a
+  part the loader's delivery and no load record: `#partial` holds the loader
+  back for those params while the request is the envelope's locale
+  (`#heldBack`), so a request for any other locale, a warm load and a
+  `loadNamespace` of its own locale run it, and `#record` and `#forget` end
+  the hold. A part was cut against what the locales read before its own held,
+  so the loader also runs in a load in which a loader of one of them delivers
+  its namespace again (`#unloaded`), `#forget` ends the hold of each part cut
+  against a delivery it drops (`#unhold`), and a held-back loader that ran
+  and delivered nothing is held back no more. `fallbacks: 'whole'` opts out:
+  every fallback namespace travels whole under a plain record, as in 3.5, and
+  `/kit` passes `defineI18n()`'s option of that name to the page render's
+  snapshot. `/kit`'s `stands` reads only the records, so it snapshots with
+  `'whole'` and skips the cut.
 - **A loader receives plain data.** `Loader.Props` holds strings and plain
   objects of strings: the locale, the route, and whatever else a loader is
   handed later. Never an `event`, a `fetch`, or any `@sveltejs/kit` type. That

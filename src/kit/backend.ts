@@ -4,7 +4,7 @@ import { matchLocale, routePrefix, textDirection, withoutBasePath } from '../uti
 import type { Negotiated, Params, ServerHalf, Shared } from './internal.js';
 import type { Kit } from './types.js';
 
-export const serverHalf = ({ create, negotiate, locales, basePath, canonical, handOver }: Shared): ServerHalf => {
+export const serverHalf = ({ create, negotiate, locales, basePath, canonical, handOver, fallbacks }: Shared): ServerHalf => {
   const answer = (event: Kit.RequestEvent<Params>): Negotiated => negotiate(event, event.request.headers.get('accept-language'));
 
   // The instance each page render loaded, under the payload it returned:
@@ -95,7 +95,7 @@ export const serverHalf = ({ create, negotiate, locales, basePath, canonical, ha
 
       await (locale ? i18n.loadTranslations(locale, route) : i18n.setRoute(route));
 
-      const payload: Kit.Payload = { ...i18n.snapshot({ records: true }), ...(preferred ? { preferred: true as const } : {}) };
+      const payload: Kit.Payload = { ...i18n.snapshot({ records: true, fallbacks }), ...(preferred ? { preferred: true as const } : {}) };
 
       if (handOver()) built.set(payload, i18n);
 
