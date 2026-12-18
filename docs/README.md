@@ -248,7 +248,9 @@ every locale they are the fallback of.
 - **What the other loaders delivered is kept**, as a
   [warm load](#loadtranslationslocale-route-options) keeps it: it lands in the
   tables without activating anything, and the next trigger does not fetch it
-  again (a [`cache: false`](#cache-optional) loader aside). What was fetched
+  again (a [`cache: false`](#cache-optional) loader aside). Of a loader the
+  request put back is still fetching the same params of, what that fetch
+  delivers shows instead, whichever lands last. What was fetched
   for params the route no longer asks for is kept aside, as a warm load's is. The loaders that threw,
   whether control flow or a failure, run again. Should applying it fail — a
   custom [`preprocess`](#preprocess) that throws — that is logged, none of it
@@ -527,7 +529,12 @@ the loader as `params`, and the loader runs again whenever the params change:
   is asked for no params: data a load of another route delivers for it lands
   only while it replaces nothing, and what
   [`loadNamespace()`](#loadnamespacenamespace-locale) fetches for it without
-  params lands.
+  params lands. Of two loads of the same params, what the later request's
+  delivers stays, whichever lands last
+  ([see Late responses](#late-responses-from-superseded-requests)). What a
+  [`preload()`](#preloadlocale-route) fetches is kept aside the same way, even
+  for the params the current route asks for, while the loader shows anything:
+  the trigger that asks for them applies it instead of fetching it again.
 
 Use a non-capturing group (`(?:...)`) where you only need grouping.
 
@@ -612,7 +619,9 @@ For such a loader the core keeps no freshness of its own:
   again, so a navigation runs it once. What the preload shared from a fetch
   already in flight is shown, then fetched again behind it, since that fetch
   started before the navigation was requested.
-- Its data is applied each time it delivers, like any refetch.
+- Its data is applied each time it delivers, like any refetch — but for a
+  load a later request superseded, and a preload's, which only the call
+  handed its token shows.
 - It starts no [`cache`](#cache) window, and the config's `cache` does not apply
   to it: an expiry neither runs it again nor discards what it is fetching. It
   parks nothing either: data it delivers for route params no trigger asked for
@@ -2215,8 +2224,11 @@ with [`cache: false`](#cache-optional) — unless a fetch of that loader for the
 same params and route is already in flight, which it shares. Like
 [`{ activate: false }`](#loadtranslationslocale-route-options), it shows
 nothing: it writes neither the requested locale nor the route, does not count
-towards [`loading`](#loading), and lands what it fetched as a warm load does,
-data for other [route params](#route-params) kept aside.
+towards [`loading`](#loading), and replaces nothing that is shown: what it
+fetched of a loader that delivered nothing yet fills its namespace, unless a
+seed or a plain [hand-off](#hydrateenvelope) names it, and the rest is
+kept aside for the call its token is handed to — a `cache: false` loader's on
+the token alone — as is data for other [route params](#route-params).
 
 It resolves to a token, a frozen empty object, for the next activating call of
 that locale and route, which takes it as
@@ -2670,7 +2682,7 @@ differs from the last commit's, and otherwise the active locale, or the one a
 switch under way heads for. Until the navigation commits, the locale, the
 route, [`loading`](#loading) and the route params shown stay as they are; a
 loader that runs again for what the page shows (`cache: false`, `cache: 0` or
-a window that expired) refreshes it when its fetch lands
+a window that expired) leaves it as it is until the commit
 ([see below](#an-abandoned-navigation)). At the commit, `use()` either switches — the
 locale, the route and the tables in the commit's own flush, when the preload
 fetched everything — or stays: while the server's answer is the one the last
@@ -2717,8 +2729,21 @@ request asks that loader for other params, for a trigger that asks for those
 params again. Where the later request asks that loader for none, it is kept
 aside only where it would replace what the loader delivered for other params. A loader both requests ran for the
 same params — the same params of two routes, or a loader without params that
-runs again (`cache: false`, `cache: 0`, an expired window) — shows whichever
-of its deliveries lands last, the superseded one included.
+runs again (`cache: false`, `cache: 0`, an expired window) — shows what a
+load the later request asked for delivers, whichever load lands last: a
+delivery of the superseded one that lands after it is dropped. A request
+counts as asking for everything a load in flight from its route fetches of
+those params, what that load fetched before the request joined it included,
+and for what a [`preload()`](#preloadlocale-route) token serves it. Until then the
+superseded one shows what it delivers, and it stays where the later request's
+own fetch fails; where the later request fetches nothing of that loader, what
+the loader showed stays. A warm load asked after that request shows what it
+fetched, one asked before it that lands later does not. An undo
+([see `loader`](#loader-required)) asks again for the request it puts back:
+what a load of that request still in flight fetches, or has fetched, shows
+over what the undone call's load delivered of the same params, and the rest of
+that load lands as a warm load's does — over what the restored request's load
+delivered too, once that load has settled.
 What a loader delivers for a load an
 [`invalidate()`](#invalidatelocale-namespace) severed is discarded, and the
 trigger waiting on it fetches again before it activates.
@@ -2727,7 +2752,18 @@ trigger waiting on it fetches again before it activates.
 - `i18n loaders that throw` › `resolves a load superseded by a request for another locale, discarding its control flow`
 - `i18n instance` › `params wanted by the current route` › `parks what a load for a route left delivers over earlier params, for the trigger that asks for them`
 - `i18n instance` › `params wanted by the current route` › `applies what a load for a route left delivers while it replaces nothing`
-- `i18n instance` › `params wanted by the current route` › `shows what lands last for params two routes ask of a loader, whichever route asked last`
+- `i18n instance` › `params wanted by the current route` › `shows what the request asked last asks of a loader, whichever load lands last`
+- `i18n instance` › `params wanted by the current route` › ``shows what the request asked last fetched of a loader with `cache: false` and no params, a seed laid over it included``
+- `i18n instance` › `params wanted by the current route` › `shows what a load of the route asked last delivers when that request joined it, whichever load lands last`
+- `i18n instance` › `params wanted by the current route` › ``shows what a load of the route asked last fetched of a loader with `cache: false` before that request joined it``
+- `i18n instance` › `params wanted by the current route` › `keeps what the request asked last shows of a loader, fetching nothing, over a load an earlier request left`
+- `i18n instance` › `params wanted by the current route` › `lets a warm load asked after the request show what it fetched, and drops one asked before it that lands later`
+- `i18n instance` › `params wanted by the current route` › `shows what an earlier request fetched of a loader over what the loader showed, while the later request's own fetch of the same params fails soft`
+- `i18n loaders that throw` › `shows what the request an undo puts back fetched of a loader the undone call asked for the same params, when it lands %s the undo`
+- `i18n loaders that throw` › ``shows what the request an undo puts back fetches of a loader with `cache: false`, over what the undone call's load delivered of it``
+- `i18n loaders that throw` › ``shows what the request an undo puts back fetched of a loader with `cache: false` before the undo, while its load is still in flight``
+- `i18n loaders that throw` › ``shows what the undone call's load delivered of a loader with `cache: false` once the load of the request the undo puts back has settled``
+- `i18n preload` › ``keeps what a call shows from its token of a loader with `cache: false` over a fetch an earlier request left, which lands after it``
 - `i18n cache and invalidation` › `` `invalidate` severs an in-flight load, and its trigger fetches again before it activates ``
 
 ### An abandoned navigation
@@ -2735,20 +2771,45 @@ trigger waiting on it fetches again before it activates.
 [`preload()`](#preloadlocale-route) — what `/kit`'s `load` runs for every
 navigation after the first, a hover's included — activates nothing: it writes
 neither the locale nor the route and does not count towards
-[`loading`](#loading). What it fetched lands in the tables as a warm load
-does, data for other route params kept aside, so a navigation that never
-commits changes neither the locale, the route nor the route params shown, and
-the next trigger loads what was requested before it. A loader that runs again
-for what the page shows — `cache: false`, `cache: 0` or a window that
-expired — refreshes it when the preload's fetch lands, commit or not. For a
+[`loading`](#loading). What it fetched of a loader that delivered nothing yet
+fills its namespace, unless a seed
+([`config.translations`](#translations),
+[`addTranslations()`](#addtranslationstranslations)) or a plain
+[hand-off](#hydrateenvelope) names that namespace, by the first segment of
+one of its keys, as a plain hand-off names the namespaces it marks loaded.
+What would replace
+what a loader, a seed or a hand-off shows, data for other route params
+included, is kept aside for the call its token is handed to, which shows it at
+once — a `cache: false` loader's on the token alone, a caching loader's for
+any call that asks for it (while a load that claimed what was kept aside for
+that loader is still under way, what lands of it is on the token alone), and
+for a warm load
+([`{ activate: false }`](#loadtranslationslocale-route-options),
+[`loadNamespace()`](#loadnamespacenamespace-locale)) that asks for it while
+its loader has delivered nothing: that load fills the namespace from it, as
+from a fetch of its own, and fetches nothing again. So a navigation that
+never commits changes neither the locale, the route nor what the page shows,
+and the next trigger loads what was requested before it: a loader that runs
+again for what the page shows — `cache: false`, `cache: 0` or a window that
+expired — leaves it as it is until the commit. For a
 loader that captures route params, a preload of another link that lands later
 does not replace what the clicked one shows when it asks that loader for other
-params; one that asks it for the same params through another route shows
-whichever delivery lands last, as a [late response](#late-responses-from-superseded-requests)
-does.
+params. One that asks it for the same params through another route is kept
+aside for those params when it lands before the click, so the click shows
+whichever of the two landed last, and is dropped when it lands after it, as a
+[late response](#late-responses-from-superseded-requests) is.
 
 - `i18n preload` › ``never counts towards `loading`, and writes neither the locale nor the route``
-- `i18n preload` › `refreshes what a loader that runs again shows, and nothing else, when a preload nobody commits lands`
+- `i18n preload` › `shows nothing a preload nobody commits fetched for what a page shows, and the call its token is handed to shows it at once`
+- `i18n preload` › ``parks what a preload fetched for what a page shows under `cache: 0`, and shows it once a call claims it, fetching nothing again``
+- `i18n preload` › `still fills what a namespace nothing shows yet needs`
+- `i18n preload` › ``shows nothing a preload nobody commits fetched of a loader with `cache: false` for what a plain hand-off shows, until the call its token is handed to``
+- `i18n preload` › `shows nothing a preload nobody commits fetched for a namespace a seed shows, and a call without its token shows it, fetching nothing again`
+- `i18n preload` › `fills a namespace a seed shows from what a preload nobody commits fetched, once a warm load asks for it, fetching nothing again`
+- `i18n preload` › `fills a namespace from what a preload nobody commits fetched once a warm load asks for it, where a hand-off left data no record names`
+- `i18n preload` › `fills a namespace from what a preload nobody commits fetched once a warm load that still fetches a sibling settles`
+- `i18n preload` › `keeps what the clicked link shows over a preload of the same params through another route that lands after the click`
+- `/kit` › `browser` › `a navigation` › `shows nothing a hover fetched for what the page shows until its click`
 - `i18n preload` › `shows the params of its own preload when an earlier preload of other params lands after it`
 - `/kit` › `browser` › `a navigation` › `shows the clicked link when a sibling hover lands while its load is slow`
 - `/kit` › `browser` › `switches at commit when the answer changes, and a preload neither activates nor moves the comparison`

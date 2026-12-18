@@ -1442,8 +1442,12 @@ export const configLocales = (
 /** A loader selected for a load, with the params its route yielded. */
 export type LoadRequest = { loader: Loader.Resolved; params: Loader.Params; signature: string };
 
-/** What a loader delivered. A loader that threw has no entry; one that returned nothing delivered no keys. */
-export type Delivery = { loader: Loader.Resolved; signature: string; data: Translations.Input };
+/**
+ * What a loader delivered. A loader that threw has no entry; one that returned
+ * nothing delivered no keys. `asked` counts the last request it answers, none
+ * (`0`) until a load settles it.
+ */
+export type Delivery = { loader: Loader.Resolved; signature: string; data: Translations.Input; asked: number };
 
 /** SvelteKit's control flow a loader threw instead of delivering: `redirect()`, and `error()` below 500. */
 export type ControlFlow = { loader: Loader.Resolved; signature: string; value: unknown };
@@ -1496,7 +1500,7 @@ export const fetchTranslation = async ({ loader: resolved, params, signature }: 
   try {
     const data = await loader({ locale, namespace, route, params });
 
-    return { deliveries: [{ loader: resolved, signature, data: data || {} }], controlFlow: [] };
+    return { deliveries: [{ loader: resolved, signature, data: data || {}, asked: 0 }], controlFlow: [] };
   } catch (error) {
     if (isControlFlow(error)) return { deliveries: [], controlFlow: [{ loader: resolved, signature, value: error }] };
 
