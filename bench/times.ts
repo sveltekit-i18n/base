@@ -276,6 +276,43 @@ it('loads', async () => {
   record(`setLocale, between two loaded locales (${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => switcher.setLocale(locale = locale === 'en' ? 'cs' : 'en')));
 }, TIMEOUT);
 
+it('a load of hundreds of loaders', async () => {
+  const count = 500;
+  // A namespace per page, each load beside the fetches a request of another
+  // route left in flight.
+  const gates: Array<() => void> = [];
+  const pages = Array.from({ length: count }, (_, index) => ({
+    locale: 'en',
+    namespace: `page${index}`,
+    loader: ({ route }: { route?: string }) => (route === '/held'
+      ? new Promise<{ title: string }>((resolve) => { gates.push(() => resolve({ title: 'held' })); })
+      : Promise.resolve({ title: 'v' })),
+  }));
+  const i18n = new I18n({ parser, log, loaders: pages });
+
+  await i18n.loadTranslations('en', '/');
+
+  record(`loadTranslations after invalidate(), ${n(count)} namespaces delivered again`, 'time', 'ms', await timeAsync(() => i18n.loadTranslations('en', '/'), {
+    setup: () => i18n.invalidate('en'),
+  }));
+
+  let held: Promise<unknown> = Promise.resolve();
+
+  record(`loadTranslations, ${n(count)} namespaces while ${n(count)} fetches of another route are in flight`, 'time', 'ms', await timeAsync(() => i18n.loadTranslations('en', '/'), {
+    setup: async () => {
+      gates.splice(0).forEach((open) => open());
+      await held;
+      i18n.invalidate('en');
+      held = i18n.loadTranslations('en', '/held', { activate: false });
+    },
+  }));
+
+  gates.splice(0).forEach((open) => open());
+  await held;
+
+  expect(Object.keys(i18n.translations.en)).toHaveLength(count);
+}, TIMEOUT);
+
 it('expiry at an activating trigger', async () => {
   // Loaders of another route: the trigger at `/` expires them and fetches
   // none, so the row is the expiry's alone.
