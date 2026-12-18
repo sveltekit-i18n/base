@@ -13,6 +13,7 @@ when a `.ts` file is imported from a `.js` module or a plain `<script>`.
 
 - [Configuration](#configuration)
 - [Instance Properties and Methods](#instance-properties-and-methods)
+- [Guarantees](#guarantees)
 - [SvelteKit](#sveltekit)
 - [Server-Side Rendering](#server-side-rendering)
 - [Loading at build time](#loading-at-build-time)
@@ -1900,6 +1901,64 @@ as it does on `t`, and the locales the config names complete `locale` (see
 ([`sanitizeLocales`](#sanitizelocales)), so by default `l('EN', ...)` and
 `l('en', ...)` read the same table.
 
+#### Translating in a fixed locale
+
+`l` reads the tables of the locale it is given and changes nothing else: not
+the active locale, not the route, and it loads nothing. That makes it the call
+for text that keeps its language whatever the page shows — a bilingual
+message, a side-by-side preview, an announcement, an export, or work that
+finishes after a switch.
+
+The locale's tables have to be loaded first. A
+[warm load](#loadtranslationslocale-route-options) fills them without
+switching, and [`loadNamespace()`](#loadnamespacenamespace-locale) does the
+same for one namespace, whatever its loaders' `routes`:
+
+```javascript
+await i18n.loadTranslations('cs', '/', { activate: false });
+
+i18n.t('common.greeting');       // the active locale, unchanged
+i18n.l('cs', 'common.greeting'); // Czech
+```
+
+A locale that is not loaded reads as a missing key, just as `t` reads one: the
+[fallback locale](#fallbacklocale)'s text, or else
+[`fallbackValue`](#fallbackvalue), or else the key. For a loader that
+captures [route params](#route-params), a locale that is neither the active
+one nor one of its [fallback locales](#fallbacklocale) keeps the params it
+holds: a warm load of other params keeps what it delivers aside, as it does
+for every loader no route asks for, wherever it would replace what the loader
+delivered for other params, until an activating trigger for that locale on a
+route that asks for them applies it. A fallback locale of the active one loads
+with it, so each activating trigger of the active locale moves its params too.
+
+Work that ends after an `await` reads `locale` before it, so a switch made
+meanwhile does not change the language of what it produces:
+
+```javascript
+async function exportReport() {
+  const locale = i18n.locale;
+
+  if (!locale) return [];
+
+  const rows = await fetchRows();
+
+  return rows.map((row) => i18n.l(locale, 'report.row', { name: row.name }));
+}
+```
+
+A [`schema`](#schema) types the call as it types `t`, whatever the locale:
+
+```ts
+const i18n = new I18n({ ...config, schema: {} as { 'common.placeholder': { value: string } } });
+
+i18n.l('cs', 'common.placeholder', { value: 'a' });
+// @ts-expect-error unknown translation key
+i18n.l('cs', 'common.unknown');
+// @ts-expect-error missing payload
+i18n.l('cs', 'common.placeholder');
+```
+
 ---
 
 ### `locale`
@@ -2551,6 +2610,150 @@ Call it when a per-request or per-component instance goes out of scope:
 
 A module-level singleton lives as long as the app and needs no call. The method
 is idempotent — calling it twice is a no-op.
+
+---
+
+## Guarantees
+
+What a locale switch promises, scenario by scenario, with the tests that hold
+each promise, named by their `describe` and `it`: in `tests/specs/index.spec.ts`,
+and in `tests/specs/kit.spec.ts` for those under `/kit`.
+
+They all rest on one rule: [`locale`](#locale) advances only once its load
+resolved, and the last request wins. Every component reads the one reactive
+instance, so they switch together, and none of them shows a locale with
+another locale's tables.
+
+### A switch
+
+`setLocale()`, or assigning `locale`, loads the locale's tables first.
+Meanwhile everything shows the locale before; once they are loaded, `locale`
+and what `t` returns move to the new locale in one update.
+
+- `i18n loading concurrency` › `never shows a locale a later request superseded, and switches the locale and its tables together`
+
+### Switching while navigating
+
+Under [`/kit`](#sveltekit), the universal `load` of a navigation preloads the
+target route in the locale the commit will show: the server's answer when it
+differs from the last commit's, and otherwise the active locale, or the one a
+switch under way heads for. Until the navigation commits, the locale, the
+route, [`loading`](#loading) and the route params shown stay as they are; a
+loader that runs again for what the page shows (`cache: false`, `cache: 0` or
+a window that expired) refreshes it when its fetch lands
+([see below](#an-abandoned-navigation)). At the commit, `use()` either switches — the
+locale, the route and the tables in the commit's own flush, when the preload
+fetched everything — or stays: while the server's answer is the one the last
+commit had, a locale the app set with `setLocale()` stands, and a locale it
+set between the hover and the click is the one the commit loads. A switch
+that fails at the commit leaves the tab on its locale, and the next commit
+with the same answer switches again.
+
+- `/kit` › `browser` › `a navigation` › `switches the locale in the commit's own flush, running a loader whose source caches once`
+- `/kit` › `browser` › `switches at commit when the answer changes, and a preload neither activates nor moves the comparison`
+- `/kit` › `browser` › `keeps a client setLocale while the answer holds, even through stale preload data`
+- `/kit` › `browser` › `a navigation` › `loads at the commit for the locale an app setLocale() chose between the hover and the click`
+- `/kit` › `browser` › `switches again at the next commit when its own switch failed`
+
+### Rapid consecutive switches
+
+Each call is a request, and the last one wins. A switch a later one
+superseded never shows its locale, whichever load settles first: its promise
+resolves without activating, and what it loaded lands in the tables unseen. A
+call that repeats a request in flight joins its load instead of loading again.
+A request for a locale nothing serves is no request: it supersedes nothing.
+A loader that fails soft — throws anything but control flow — is logged, and
+the switch still activates with what the other loaders delivered. Should the
+last call fail on a loader's `redirect()` or `error()` below 500
+([see `loader`](#loader-required)), it is undone, and the request before it is
+loaded and shown.
+
+- `i18n loading concurrency` › `activates the most recently requested locale when loads resolve out of order`
+- `i18n loading concurrency` › `never shows a locale a later request superseded, and switches the locale and its tables together`
+- `i18n loading concurrency` › `concurrent identical load triggers share one in-flight load`
+- `i18n loading concurrency` › `does not let a request for a locale nothing serves supersede the one before it`
+- `i18n loading concurrency` › `switches to a locale one of whose loaders fails soft, showing the rest`
+- `i18n loaders that throw` › `activates what an earlier switch asked for once a later one is undone and a load of it settled, the %s settling first`
+
+### Late responses from superseded requests
+
+A response that arrives once a later request took over never changes the
+locale that request shows, nor the route params its loaders show. The load of
+a locale a later request superseded does not activate, and a `redirect()` or
+`error()` it throws is discarded rather than rejecting. What a loader delivers
+for [route params](#route-params) a later navigation left is kept aside — by a
+caching loader; a `cache: false` loader's is dropped — whenever the later
+request asks that loader for other params, for a trigger that asks for those
+params again. Where the later request asks that loader for none, it is kept
+aside only where it would replace what the loader delivered for other params. A loader both requests ran for the
+same params — the same params of two routes, or a loader without params that
+runs again (`cache: false`, `cache: 0`, an expired window) — shows whichever
+of its deliveries lands last, the superseded one included.
+What a loader delivers for a load an
+[`invalidate()`](#invalidatelocale-namespace) severed is discarded, and the
+trigger waiting on it fetches again before it activates.
+
+- `i18n loading concurrency` › `activates the most recently requested locale when loads resolve out of order`
+- `i18n loaders that throw` › `resolves a load superseded by a request for another locale, discarding its control flow`
+- `i18n instance` › `params wanted by the current route` › `parks what a load for a route left delivers over earlier params, for the trigger that asks for them`
+- `i18n instance` › `params wanted by the current route` › `applies what a load for a route left delivers while it replaces nothing`
+- `i18n instance` › `params wanted by the current route` › `shows what lands last for params two routes ask of a loader, whichever route asked last`
+- `i18n cache and invalidation` › `` `invalidate` severs an in-flight load, and its trigger fetches again before it activates ``
+
+### An abandoned navigation
+
+[`preload()`](#preloadlocale-route) — what `/kit`'s `load` runs for every
+navigation after the first, a hover's included — activates nothing: it writes
+neither the locale nor the route and does not count towards
+[`loading`](#loading). What it fetched lands in the tables as a warm load
+does, data for other route params kept aside, so a navigation that never
+commits changes neither the locale, the route nor the route params shown, and
+the next trigger loads what was requested before it. A loader that runs again
+for what the page shows — `cache: false`, `cache: 0` or a window that
+expired — refreshes it when the preload's fetch lands, commit or not. For a
+loader that captures route params, a preload of another link that lands later
+does not replace what the clicked one shows when it asks that loader for other
+params; one that asks it for the same params through another route shows
+whichever delivery lands last, as a [late response](#late-responses-from-superseded-requests)
+does.
+
+- `i18n preload` › ``never counts towards `loading`, and writes neither the locale nor the route``
+- `i18n preload` › `refreshes what a loader that runs again shows, and nothing else, when a preload nobody commits lands`
+- `i18n preload` › `shows the params of its own preload when an earlier preload of other params lands after it`
+- `/kit` › `browser` › `a navigation` › `shows the clicked link when a sibling hover lands while its load is slow`
+- `/kit` › `browser` › `switches at commit when the answer changes, and a preload neither activates nor moves the comparison`
+
+### A failed preload
+
+A preload whose loader throws `redirect()` or an `error()` below 500 rejects,
+as the navigation would, and changes neither the locale nor the route; one
+nobody awaits raises no unhandled rejection. A preload that shares its load
+with an activating call settles with it: it rejects with the control flow that
+call rejects with, and resolves, as that call does, once a later request
+superseded the call and its control flow is discarded. A loader that failed soft in a
+preload is fetched again by the call its token is handed to, which shows it
+with the rest, in one go; should that fetch throw control flow, the call
+rejects and is undone, and what was shown before stays.
+
+- `i18n preload` › `rejects with the control flow its loader threw, and one nobody awaits raises nothing`
+- `i18n preload` › `settles with an activating call whose load it shares, rejecting with its control flow`
+- `i18n preload` › `fetches at the call only what failed soft in its preload, and shows it all at once`
+- `i18n preload` › `drops what its preload delivered when the call fails on control flow`
+
+### `destroy()` during a load
+
+[`destroy()`](#destroy) — when a user signs out, say — drops `loading` to
+`false` at once. Loads in flight settle, and whatever their loaders return or
+throw is discarded, so a switch under way never lands: the instance keeps
+showing the locale it showed. A preload in flight resolves to `undefined`.
+Every later load or mutation is ignored, while reads keep working.
+
+- `i18n destroy` › `discards an in-flight load and clears the loading flag`
+- `i18n destroy` › `keeps the locale it shows when destroyed while a switch loads`
+- `i18n destroy` › ``discards the load of a loader that destroys the instance before its first `await` ``
+- `i18n preload` › ``resolves to `undefined` once the instance is destroyed, or when no locale resolves``
+- `i18n destroy` › `ignores every further load and mutation`
+- `i18n destroy` › `keeps reads working, so a tearing-down component still renders`
 
 ---
 
