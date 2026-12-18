@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import i18n from '../../src/index.js';
 import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
 import { logger, loggerFactory, setLogger } from '../../src/logger.js';
-import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, mergeReplacing, mergeTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
+import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, mergeReplacing, mergeTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, serialize, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
@@ -2059,6 +2059,73 @@ describe('i18n instance', () => {
       };
 
       expect(await walked(20)).toBe(await walked(0));
+    });
+
+    it('walks a locale\'s raw table and its seeds once for a load that replaces many of its namespaces', async () => {
+      // The tables holding the seeded `beside` namespace a reload walks with `Object.entries`.
+      const walked = async (count: number) => {
+        const input = Array.from({ length: count }, (_, index) => ({ locale: 'en', namespace: `n${index}`, loader: async () => ({ key: 'v' }) }));
+        const seeds = Object.fromEntries(input.map(({ namespace }) => [namespace, { seeded: 'v' }]));
+        const instance = new i18n({ parser, log, loaders: input, translations: { en: { beside: { key: 'v' }, ...seeds } } });
+
+        await instance.loadTranslations('en');
+        instance.invalidate('en');
+
+        const entries = vi.spyOn(Object, 'entries');
+        let tables: unknown[];
+
+        try {
+          await instance.loadTranslations('en');
+        } finally {
+          tables = entries.mock.calls.map(([table]) => table);
+          entries.mockRestore();
+        }
+
+        expect(Object.keys(instance.translations.en)).toHaveLength(2 * count + 1);
+        expect(Object.keys(instance.rawTranslations.en)).toEqual(['beside', ...input.map(({ namespace }) => namespace)]);
+
+        return tables.filter((table) => Object.hasOwn(table as object, 'beside')).length;
+      };
+
+      const once = await walked(1);
+
+      expect(once).toBeGreaterThan(0);
+      expect(await walked(50)).toBe(once);
+    });
+
+    it('lays the seeds of the namespaces a load replaces back in the order of their loaders', async () => {
+      const input = ['a', 'b.c', 'b'].map((namespace) => ({ locale: 'en', namespace, loader: async () => ({ key: 'v' }) }));
+      const instance = new i18n({
+        parser,
+        log,
+        loaders: input,
+        translations: { en: { 'b.d': 'seeded', b: { seeded: 'v' }, beside: { key: 'v' }, 'b.c': { seeded: 'v' }, a: { seeded: 'v' } } },
+      });
+
+      await instance.loadTranslations('en');
+      instance.invalidate('en');
+      await instance.loadTranslations('en');
+
+      expect(Object.keys(instance.rawTranslations.en)).toEqual(['beside', 'a', 'b.c', 'b.d', 'b']);
+      expect(instance.translations.en).toEqual({
+        'beside.key': 'v', 'a.seeded': 'v', 'a.key': 'v', 'b.c.seeded': 'v', 'b.c.key': 'v', 'b.d': 'seeded', 'b.seeded': 'v', 'b.key': 'v',
+      });
+    });
+
+    it('builds a locale\'s level of the namespaces a load delivers in one pass', () => {
+      const delivered = resolveLoaders(Array.from({ length: 50 }, (_, index) => ({ locale: 'en', namespace: `n${index}`, loader: async () => ({}) })))
+        .map((loader) => ({ ...loader, data: { key: 'v' } }));
+      let serialized: Translations.SerializedTranslations = {};
+
+      expect(levelsBuilt(() => { serialized = serialize(delivered); })).toEqual([50]);
+      expect(Object.keys(serialized.en)).toEqual(delivered.map(({ namespace }) => namespace));
+    });
+
+    it('names no namespace after a symbol a loader states outside its type', () => {
+      const delivered = resolveLoaders([{ locale: 'en', namespace: Symbol('s') as any, loader: async () => ({}) }])
+        .map((loader) => ({ ...loader, data: { key: 'v' } }));
+
+      expect(Reflect.ownKeys(serialize(delivered).en ?? {})).toEqual([]);
     });
 
     it('enters no table set a navigation replaces into a weak collection', async () => {
