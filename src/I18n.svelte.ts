@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeTranslations, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { addReplacedKeys, cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeReplacing, mergeTranslations, mergeWithout, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -1466,18 +1466,40 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const translationLocales = Object.keys(sanitized);
 
+    const { preprocess } = this.#config ?? {};
+    const preserveArrays = preprocess === 'preserveArrays';
+
+    // The keys the dot notation gave what a merge replaced and does not give
+    // what replaced it.
+    const replaced = new Map<Config.Locale, string[]>();
+
+    const raw = translationLocales.reduce((acc, locale) => {
+      const keys: string[] = [];
+      const target = read(acc, locale) || {};
+      const source = read(sanitized, locale) ?? {};
+      const merged = preprocess === 'none' || derived.includes(locale)
+        ? mergeTranslations(target, source, locale)
+        : mergeReplacing(target, source, '', (key, current, incoming) => {
+          addReplacedKeys(keys, current, incoming, key, preserveArrays);
+        });
+
+      if (keys.length) replaced.set(locale, keys);
+
+      return { ...acc, [locale]: merged };
+    }, tables.raw);
+
     return {
-      raw: translationLocales.reduce(
-        (acc, locale) => ({
-          ...acc,
-          [locale]: mergeTranslations(read(acc, locale) || {}, read(sanitized, locale) ?? {}, locale),
-        }),
-        tables.raw,
-      ),
+      raw,
       translations: translationLocales.reduce((acc, locale) => {
         const table = read(acc, locale);
 
         if (derived.includes(locale)) return { ...acc, [locale]: table ?? {} };
+
+        const keys = replaced.get(locale);
+
+        // Which keys a custom `preprocess` gave the replaced values is its
+        // own, so its table is what it makes of the merged raw one.
+        if (keys && typeof preprocess === 'function') return { ...acc, [locale]: this.#preprocess(read(raw, locale)) };
 
         // Checked right before `#preprocess` reads the same config, so the
         // check and the preprocess that runs agree.
@@ -1486,7 +1508,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
         // The dot notation builds the table fresh, so a locale without one yet
         // takes it as it is.
-        return { ...acc, [locale]: fresh ? input : mergeTranslations(table || {}, input, locale) };
+        if (fresh) return { ...acc, [locale]: input };
+
+        return { ...acc, [locale]: keys ? mergeWithout(table || {}, input, keys, read(raw, locale), preserveArrays) : mergeTranslations(table || {}, input, locale) };
       }, tables.translations),
     };
   }

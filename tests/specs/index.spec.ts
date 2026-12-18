@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import i18n from '../../src/index.js';
 import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
 import { logger, loggerFactory, setLogger } from '../../src/logger.js';
-import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, mergeTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
+import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchLoaders, mergeReplacing, mergeTranslations, matchLocale, omitProtoKeys, paramsSignature, read, resolveLoaders, routeParams, routePrefix, sanitizeLocales, testRoute, textDirection, toDotNotation, translate, withoutBasePath } from '../../src/utils.js';
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
@@ -1732,6 +1732,207 @@ describe('i18n instance', () => {
 
       expect(Object.keys(instance.translations)).toEqual(['cs', 'en', 'de']);
       expect(Object.keys(instance.translations)).toEqual(Object.keys(instance.rawTranslations));
+    });
+  });
+  describe('a key whose shape a later delivery changes', () => {
+    const sibling = (first: unknown, second: unknown, preprocess?: Config.T['preprocess'], namespace = 'common') => new i18n({
+      parser: valueParser,
+      log,
+      fallbackLocale: 'en',
+      ...(preprocess && { preprocess }),
+      loaders: [
+        { id: 'first', locale: 'cs', namespace, loader: async () => first as any },
+        { id: 'second', locale: 'cs', namespace, routes: ['/b'], loader: async () => second as any },
+        { locale: 'en', namespace, loader: async () => ({ list: ['EN0', 'EN1', 'EN2'] }) },
+      ],
+    });
+    const expectDerived = (instance: I18n, preserveArrays = false) => expect(instance.translations.cs).toEqual(toDotNotation(instance.rawTranslations.cs, preserveArrays) ?? {});
+
+    it('leaves no item of a list a sibling loader shortened on a later route', async () => {
+      const one = sibling({ list: ['a', 'b', 'c'] }, { list: ['z'] });
+      const two = sibling({ list: ['a', 'b', 'c'] }, { list: ['z'] });
+
+      await one.loadTranslations('cs', '/b');
+      await two.loadTranslations('cs', '/a');
+      await two.setRoute('/b');
+
+      expect(two.rawTranslations.cs).toEqual({ common: { list: ['z'] } });
+      expect(two.translations.cs).toEqual({ 'common.list.0': 'z' });
+      expect(two.translations).toEqual(one.translations);
+      expect(two.t('common.list.1')).toBe('EN1');
+    });
+    it('leaves no item of a list shortened under an empty key', async () => {
+      const loaded = sibling({ list: ['a', 'b', 'c'] }, { list: ['z'] }, undefined, '');
+      const nested = sibling({ '': { list: ['a', 'b', 'c'] }, 'keep': 'k' }, { '': { list: ['z'] } });
+      const seeded = new i18n({ parser: valueParser, log, translations: { cs: { '': { list: ['a', 'b', 'c'] } } } });
+      const doubled = new i18n({ parser: valueParser, log, translations: { cs: { '': { '': { list: ['a', 'b', 'c'] } } } } });
+
+      await loaded.loadTranslations('cs', '/a');
+      await loaded.setRoute('/b');
+      await nested.loadTranslations('cs', '/a');
+      await nested.setRoute('/b');
+      seeded.addTranslations({ cs: { '': { list: ['z'] } } });
+      doubled.addTranslations({ cs: { '': { '': { list: ['z'] } } } });
+
+      expect(loaded.translations.cs).toEqual({ 'list.0': 'z' });
+      expect(loaded.t('list.1')).toBe('EN1');
+      expect(nested.translations.cs).toEqual({ 'common..list.0': 'z', 'common.keep': 'k' });
+      expect(seeded.translations.cs).toEqual({ 'list.0': 'z' });
+      expect(doubled.translations.cs).toEqual({ 'list.0': 'z' });
+    });
+    it.each([
+      ['a leaf that replaced a branch', { a: { b: 'B', c: 'C' }, keep: 'k' }, { a: 'leaf' }],
+      ['a branch that replaced a leaf', { a: 'leaf', keep: 'k' }, { a: { b: 'B' } }],
+      ['a branch that replaced a list', { a: ['x', 'y'], keep: 'k' }, { a: { b: 'B' } }],
+      ['a list that replaced a branch', { a: { 0: 'x', b: 'B' }, keep: 'k' }, { a: ['y'] }],
+      ['a namespace that became a leaf', { a: { b: 'B' } }, 'leaf'],
+      ['an object in a list that lost a key', { a: [{ b: 'B', c: 'C' }, { b: 'B' }], keep: 'k' }, { a: [{ b: 'Z' }, { b: 'Z' }] }],
+      ['a list that lost a hole\'s neighbour', { a: ['x', 'y', 'z'], keep: 'k' }, { a: Object.assign([], { 0: 'p', 2: 'r' }) }],
+      ['a list that replaced a branch holding its `length`', { a: { length: 'l', 0: 'x' }, keep: 'k' }, { a: ['y'] }],
+      ['a leaf that replaced a branch beside the key spelled with dots', { a: { b: 'B', c: 'C' }, keep: 'k' }, { 'a': 'leaf', 'a.b': 'dotted' }],
+      ['a leaf that replaced a branch of more levels than a key is followed through', { a: Array.from({ length: 70 }).reduce((value) => ({ k: value }), 'deep'), keep: 'k' }, { a: 'leaf' }],
+      ['a branch under an empty key that became a leaf', { '': { '': { b: 'B' }, 'c': 'C' }, 'keep': 'k' }, { '': 'leaf' }],
+    ])('derives the table from the raw one after %s', async (_, first, second) => {
+      const full = sibling(first, second);
+      const preserved = sibling(first, second, 'preserveArrays');
+      const bare = sibling(first, second, undefined, '');
+
+      for (const instance of [full, preserved, bare]) {
+        await instance.loadTranslations('cs', '/a');
+        await instance.setRoute('/b');
+      }
+
+      expectDerived(full);
+      expectDerived(preserved, true);
+      expectDerived(bare);
+    });
+    it('reads none of the table beside a list a sibling loader shortened', async () => {
+      let enumerated = 0;
+      const beside = new Proxy({ a: 'A', b: { c: 'C' } }, {
+        ownKeys(target) {
+          enumerated += 1;
+
+          return Reflect.ownKeys(target);
+        },
+      });
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [
+          { locale: 'cs', namespace: 'beside', loader: async () => beside },
+          { locale: 'cs', namespace: 'common', loader: async () => ({ list: ['a', 'b', 'c'], same: ['a', 'b'] }) },
+          { locale: 'cs', namespace: 'common', routes: ['/b'], loader: async () => ({ list: ['z'], same: ['y', 'z'] }) },
+        ],
+      });
+
+      await instance.loadTranslations('cs', '/a');
+
+      expect(enumerated).toBeGreaterThan(0);
+
+      enumerated = 0;
+      await instance.setRoute('/b');
+
+      expect(enumerated).toBe(0);
+      expect(instance.translations.cs).toEqual({ 'beside.a': 'A', 'beside.b.c': 'C', 'common.list.0': 'z', 'common.same.0': 'y', 'common.same.1': 'z' });
+    });
+    it('hands the locale to a custom `preprocess` whole, and a delivery that changes no shape alone', async () => {
+      const preprocess = vi.fn((table: Translations.SerializedTranslations) => toDotNotation(table) ?? {});
+      const reshaped = sibling({ list: ['a', 'b', 'c'], keep: 'k' }, { list: ['z'] }, preprocess);
+      const merged = sibling({ a: 'A', keep: 'k' }, { a: 'Z' }, preprocess);
+      const listed = sibling({ list: ['a', { b: 'B' }], keep: 'k' }, { list: ['y', { b: 'Z', c: 'C' }, 'more'] }, preprocess);
+
+      await reshaped.loadTranslations('cs', '/a');
+      await merged.loadTranslations('cs', '/a');
+      await listed.loadTranslations('cs', '/a');
+      preprocess.mockClear();
+      await reshaped.setRoute('/b');
+      await merged.setRoute('/b');
+      await listed.setRoute('/b');
+
+      expect(preprocess.mock.calls).toEqual([
+        [{ common: { list: ['z'], keep: 'k' } }],
+        [{ common: { a: 'Z' } }],
+        [{ common: { list: ['y', { b: 'Z', c: 'C' }, 'more'] } }],
+      ]);
+      expect(reshaped.translations.cs).toEqual({ 'common.list.0': 'z', 'common.keep': 'k' });
+      expect(merged.translations.cs).toEqual({ 'common.a': 'Z', 'common.keep': 'k' });
+      expect(listed.translations.cs).toEqual({ 'common.list.0': 'y', 'common.list.1.b': 'Z', 'common.list.1.c': 'C', 'common.list.2': 'more', 'common.keep': 'k' });
+    });
+    it('leaves no item of a list a seed shortened, nor once a sibling loader delivering again rebuilt the namespace', async () => {
+      const deliveries = [{ once: 'o' }, {}];
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [
+          { locale: 'cs', namespace: 'common', loader: async () => ({ list: ['a', 'b', 'c'], keep: 'k' }) },
+          { locale: 'cs', namespace: 'common', routes: ['/b'], cache: false, loader: async () => deliveries.shift() ?? {} },
+        ],
+      });
+
+      await instance.loadTranslations('cs', '/a');
+      instance.addTranslations({ cs: { common: { list: ['z'] } } });
+
+      expect(instance.translations.cs).toEqual({ 'common.list.0': 'z', 'common.keep': 'k' });
+
+      await instance.setRoute('/b');
+
+      expect(instance.translations.cs).toEqual({ 'common.list.0': 'z', 'common.keep': 'k', 'common.once': 'o' });
+
+      await instance.loadTranslations('cs', '/b');
+
+      expect(instance.translations.cs).toEqual({ 'common.list.0': 'z', 'common.keep': 'k' });
+      expect(instance.rawTranslations.cs).toEqual({ common: { list: ['z'], keep: 'k' } });
+    });
+    it('keeps a seed spelled with dots under a key of the list a sibling loader shortened', async () => {
+      const instance = sibling({ list: ['a', 'b', 'c'] }, { list: ['z'] });
+
+      await instance.loadTranslations('cs', '/a');
+      instance.addTranslations({ cs: { 'common.list.1': 'seeded', 'common.list.3': 'beyond' } });
+      await instance.setRoute('/b');
+
+      expect(instance.translations.cs).toEqual({ 'common.list.0': 'z', 'common.list.1': 'seeded', 'common.list.3': 'beyond' });
+      expectDerived(instance);
+    });
+    it.each([
+      ['in the namespace', { b: 'B', c: 'C' }, 'a.b'],
+      ['in the namespace, of more levels than a key is followed through', Array.from({ length: 70 }).reduce((value) => ({ k: value }), { b: 'B', c: 'C' }), `a${'.k'.repeat(70)}.b`],
+    ])('keeps a seed spelled with dots %s under a key of the branch a leaf replaced', async (_, branch, key) => {
+      const instance = sibling({ a: branch }, { a: 'leaf' });
+
+      await instance.loadTranslations('cs', '/a');
+      instance.addTranslations({ cs: { common: { [key]: 'seeded' } } });
+      await instance.setRoute('/b');
+
+      expect(instance.translations.cs).toEqual({ 'common.a': 'leaf', [`common.${key}`]: 'seeded' });
+      expectDerived(instance);
+    });
+    it('keeps what the delivery sets over a seed spelled with dots', async () => {
+      const instance = sibling({ other: 'first', list: ['a', 'b'] }, { other: 'second', list: ['z'] });
+
+      await instance.loadTranslations('cs', '/a');
+      instance.addTranslations({ cs: { 'common.other': 'seeded' } });
+      await instance.setRoute('/b');
+
+      expect(instance.translations.cs).toEqual({ 'common.other': 'second', 'common.list.0': 'z' });
+    });
+    it('leaves no item of a list a second seed shortened', () => {
+      const instance = new i18n({ parser: valueParser, log, translations: { cs: { common: { list: ['a', 'b', 'c'], keep: 'k' } } } });
+
+      instance.addTranslations({ cs: { common: { list: ['z'] } } });
+
+      expect(instance.translations.cs).toEqual({ 'common.list.0': 'z', 'common.keep': 'k' });
+    });
+    it.each([
+      ['a plain hand-off', undefined],
+      ['a hand-off with records', [{ id: 'second' }]],
+    ])('leaves no item of a list %s shortened', async (_, records) => {
+      const instance = sibling({ list: ['a', 'b', 'c'], keep: 'k' }, {});
+
+      await instance.loadTranslations('cs', '/a');
+      instance.hydrate({ translations: { cs: { common: { list: ['z'] } } }, ...(records && { records, locale: 'cs', route: '/b' }) });
+
+      expectDerived(instance);
+      expect(read(instance.translations.cs, 'common.list.1')).toBeUndefined();
     });
   });
   describe('params wanted by the current route', () => {
@@ -12769,6 +12970,20 @@ describe('deep translations', () => {
 
       expect(leafOf(deep)).toStrictEqual(merged);
       expect(deepConflicts).toEqual(conflicts.map((at) => at.replace(/^ns/, `ns${path}`)));
+    });
+
+    it('`mergeReplacing` merges as `mergeTranslations` does and tells of no leaf over a leaf', () => {
+      const target = { a: 'a', b: { x: 'x' }, l: ['l'], c: 'c', n: null };
+      const source = { a: 'b', b: 'y', l: ['m'], c: { z: 'z' }, n: 'n' };
+      const replaced: string[] = [];
+      const deepReplaced: string[] = [];
+      const merged = mergeReplacing(target, source, 'ns', (at) => replaced.push(at));
+      const deep = mergeReplacing(nested(WRAP, target), nested(WRAP, source), 'ns', (at) => deepReplaced.push(at));
+
+      expect(merged).toStrictEqual(mergeTranslations(target, source, 'ns'));
+      expect(leafOf(deep)).toStrictEqual(merged);
+      expect(replaced).toEqual(['ns.b', 'ns.l', 'ns.c']);
+      expect(deepReplaced).toEqual(replaced.map((at) => at.replace(/^ns/, `ns${path}`)));
     });
 
     it.each([
