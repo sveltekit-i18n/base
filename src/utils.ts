@@ -1395,20 +1395,28 @@ const reportLoaderConflict = (path: string) => {
 };
 
 export const serialize = (input: Array<Loader.Resolved & { data: any }>) => {
-  return input.reduce((acc, { namespace, data, locale }) => {
-    if (!data) return acc;
+  // Each locale's level is gathered here and built in one pass: a spread per
+  // delivery would copy every namespace so far.
+  const locales = new Map<Config.Locale, Map<string, any>>();
+
+  for (const { namespace, data, locale } of input) {
+    if (!data || typeof namespace === 'symbol') continue;
 
     // The locale is already sanitized — loaders are normalized before the fetch.
-    const namespaces = read(acc, locale);
+    const namespaces = locales.get(locale);
+    const key = String(namespace);
 
-    return ({
-      ...acc,
-      [locale]: {
-        ...namespaces,
-        [namespace]: hasOwn(namespaces, namespace) ? mergeTranslations(read(namespaces, namespace), data, String(namespace), reportLoaderConflict) : data,
-      },
-    });
-  }, {} as Translations.SerializedTranslations);
+    if (!namespaces) locales.set(locale, new Map([[key, data]]));
+    else namespaces.set(key, namespaces.has(key) ? mergeTranslations(namespaces.get(key), data, key, reportLoaderConflict) : data);
+  }
+
+  let serialized: Translations.SerializedTranslations = {};
+
+  locales.forEach((namespaces, locale) => {
+    serialized = { ...serialized, [locale]: Object.fromEntries(namespaces) };
+  });
+
+  return serialized;
 };
 
 /** The locales the loaders serve, then the ones the tables hold. */

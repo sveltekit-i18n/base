@@ -1054,7 +1054,7 @@ them as §3 says.
   state may be written in place only when it is null-prototype and never
   exposed (see `#namespaceRecords` in §11) — never a plain object indexed by
   consumer input. The locale-indexed folds in `serialize` and
-  `#applyDeliveries` keep the spread form deliberately, even though it is
+  `#rebuilt` keep the spread form deliberately, even though it is
   quadratic in the number of locales: the counts are small, and only a
   measurement showing otherwise justifies moving them to the accumulator form.
 - Keep `I18n.svelte.ts` for orchestration; put pure, testable logic in
@@ -1091,7 +1091,7 @@ not RCE/XSS.
   computed-key spread (`{ ...table, [locale]: value }`, which is
   `DefineProperty`) or target an `Object.create(null)` object — that is why
   `#namespaceRecords` has a null prototype. The locale-indexed accumulators in
-  `serialize` and `#applyDeliveries` are plain objects and stay correct only
+  `serialize` and `#rebuilt` are plain objects and stay correct only
   while they follow this rule.
 - **Bounded work.** What a call costs grows with its input, never with a value
   outside it. A limit that keeps it so (the 64 segments past which

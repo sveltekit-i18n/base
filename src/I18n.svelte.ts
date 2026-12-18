@@ -106,18 +106,14 @@ type InflightLoad = {
  */
 const isNamespaceKey = (key: string, namespace: Loader.Key) => typeof namespace === 'string' && (key === namespace || key.startsWith(`${namespace}.`));
 
-/**
- * The namespaces of `loaders` that `data` holds part of, as `isNamespaceKey`
- * reads a key: each key is read up to as many segments as the longest of
- * them, so the walk is bounded by the keys and the config, never by a key's
- * depth. `first` stops at the first namespace found.
- */
-const namespacesIn = (data: object | null | undefined, loaders: readonly Loader.Resolved[], first = false) => {
+/** String namespaces, and how many segments the longest of them has. */
+type Namespaces = { wanted: Set<string>; depth: number };
+
+const namespacesOf = (namespaces: Iterable<Loader.Key>): Namespaces => {
   const wanted = new Set<string>();
-  const found = new Set<string>();
   let depth = 0;
 
-  for (const { namespace } of loaders) {
+  for (const namespace of namespaces) {
     if (typeof namespace !== 'string') continue;
 
     wanted.add(namespace);
@@ -129,23 +125,46 @@ const namespacesIn = (data: object | null | undefined, loaders: readonly Loader.
     depth = Math.max(depth, segments);
   }
 
-  if (!depth) return found;
+  return { wanted, depth };
+};
 
-  for (const key of Object.keys(data ?? {})) {
-    for (let segments = 0, end = -1; segments < depth; segments += 1) {
-      end = key.indexOf('.', end + 1);
+/**
+ * Whether `stops` took one of the namespaces `key` holds part of, as
+ * `isNamespaceKey` reads a key. The key is read up to as many segments as the
+ * longest of them, so the walk is bounded by the key and the config, never by
+ * the key's depth.
+ */
+const someNamespace = (key: string, { wanted, depth }: Namespaces, stops: (namespace: string) => boolean): boolean => {
+  for (let segments = 0, end = -1; segments < depth; segments += 1) {
+    end = key.indexOf('.', end + 1);
 
-      const prefix = end === -1 ? key : key.slice(0, end);
+    const prefix = end === -1 ? key : key.slice(0, end);
 
-      if (wanted.has(prefix)) {
-        found.add(prefix);
+    if (wanted.has(prefix) && stops(prefix)) return true;
 
-        if (first || found.size === wanted.size) return found;
-      }
-
-      if (end === -1) break;
-    }
+    if (end === -1) break;
   }
+
+  return false;
+};
+
+const always = () => true;
+
+/**
+ * The namespaces of `loaders` that `data` holds part of. `first` stops at the
+ * first namespace found.
+ */
+const namespacesIn = (data: object | null | undefined, loaders: readonly Loader.Resolved[], first = false) => {
+  const namespaces = namespacesOf(loaders.map(({ namespace }) => namespace));
+  const found = new Set<string>();
+
+  const stops = (namespace: string) => {
+    found.add(namespace);
+
+    return first || found.size === namespaces.wanted.size;
+  };
+
+  if (namespaces.depth) Object.keys(data ?? {}).some((key) => someNamespace(key, namespaces, stops));
 
   return found;
 };
@@ -1236,15 +1255,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   /**
    * Applies what loaders delivered and records them as loaded. A loader that
    * delivered before, for the same params or for others, replaces the part of
-   * its namespace it delivered then: the namespace is rebuilt from the data
-   * supplied without a loader and from what each of its loaders last
-   * delivered, so no key its source dropped survives and a sibling's part
-   * stays in place. The preprocessed table of a
-   * locale that lost data is derived whole from the merged raw one, never
-   * merged, since a custom `preprocess` may have renamed the keys that would
-   * have to go and that table is what `preprocess` makes of the raw one. Both
-   * tables are computed before anything is written, so a `preprocess` that throws
-   * records no loader and the next trigger fetches it again.
+   * its namespace it delivered then (`#rebuilt`). Both tables are computed
+   * before anything is written, so a `preprocess` that throws records no
+   * loader and the next trigger fetches it again.
    */
   #applyDeliveries(applied: Delivery[]): void {
     // One load, however its deliveries were gathered: a preload claimed with
@@ -1260,11 +1273,42 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       .filter(({ loader }) => this.#deliveries.has(loader))
       .map(({ loader }) => loader);
 
+    const { raw, translations } = replaced.length
+      ? this.#rebuilt(deliveries, replaced)
+      : this.#merged({ raw: this.#rawTranslations, translations: this.#translations }, serialize(deliveries.map(({ loader, data }) => ({ ...loader, data }))));
+
+    deliveries.forEach((delivery) => this.#record(delivery));
+
+    this.#rawTranslations = raw;
+    this.#translations = translations;
+    this.#stamp(deliveries.map(({ loader }) => loader));
+  }
+
+  /**
+   * Both tables with `deliveries` applied, the namespaces of `replaced`, the
+   * loaders among them that delivered before, rebuilt: from the data supplied
+   * without a loader and from what each of their loaders last delivered, so
+   * no key its source dropped survives and a sibling's part stays in place.
+   * The preprocessed table of a locale that lost data is derived whole from
+   * the merged raw one, never merged, since a custom `preprocess` may have
+   * renamed the keys that would have to go and that table is what
+   * `preprocess` makes of the raw one.
+   */
+  #rebuilt(deliveries: Delivery[], replaced: Loader.Resolved[]): Tables {
     const delivered = new Set(deliveries.map(({ loader }) => loader));
 
-    const isReplaced = ({ locale, namespace }: Loader.Resolved) => replaced.some(
-      (loader) => loader.locale === locale && loader.namespace === namespace,
-    );
+    // The namespaces replaced, by locale, so each table is rebuilt once
+    // however many of its namespaces the load replaces.
+    const replacedIn = new Map<Config.Locale, Set<Loader.Key>>();
+
+    replaced.forEach(({ locale, namespace }) => {
+      const namespaces = replacedIn.get(locale);
+
+      if (namespaces) namespaces.add(namespace);
+      else replacedIn.set(locale, new Set([namespace]));
+    });
+
+    const isReplaced = ({ locale, namespace }: Loader.Resolved) => replacedIn.get(locale)?.has(namespace) === true;
 
     // In the order they were delivered, so across loads the data delivered
     // last wins, as it does where nothing is rebuilt.
@@ -1273,28 +1317,25 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       ...deliveries.filter(({ loader }) => isReplaced(loader)),
     ];
 
-    const raw = replaced.reduce<Translations.SerializedTranslations>((acc, { locale, namespace }) => ({
-      ...acc,
-      [locale]: Object.fromEntries(Object.entries(read(acc, locale) ?? {}).filter(([key]) => !isNamespaceKey(key, namespace))),
-    }), this.#rawTranslations);
+    let raw = this.#rawTranslations;
 
-    const derived = unique(replaced.map(({ locale }) => locale));
+    replacedIn.forEach((namespaces, locale) => {
+      const dropped = namespacesOf(namespaces);
+
+      raw = { ...raw, [locale]: Object.fromEntries(Object.entries(read(raw, locale) ?? {}).filter(([key]) => !someNamespace(key, dropped, always))) };
+    });
+
+    const derived = Array.from(replacedIn.keys());
     const seeded = this.#merged({ raw, translations: this.#translations }, this.#externalOf(replaced), derived);
     const merged = this.#merged(seeded, serialize([
       ...deliveries.filter(({ loader }) => !isReplaced(loader)),
       ...rebuilt,
     ].map(({ loader, data }) => ({ ...loader, data }))), derived);
 
-    const translations = derived.reduce(
-      (acc, locale) => ({ ...acc, [locale]: this.#preprocess(read(merged.raw, locale)) }),
-      merged.translations,
-    );
-
-    deliveries.forEach((delivery) => this.#record(delivery));
-
-    this.#rawTranslations = merged.raw;
-    this.#translations = translations;
-    this.#stamp(deliveries.map(({ loader }) => loader));
+    return {
+      raw: merged.raw,
+      translations: derived.reduce((acc, locale) => ({ ...acc, [locale]: this.#preprocess(read(merged.raw, locale)) }), merged.translations),
+    };
   }
 
   /**
@@ -1437,15 +1478,46 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /** The data held without a loader in the namespaces of `loaders`. */
   #externalOf(loaders: Array<Pick<Loader.Resolved, 'locale' | 'namespace'>>): Translations.SerializedTranslations {
-    return loaders.reduce<Translations.SerializedTranslations>((acc, { locale, namespace }) => {
-      const data = read(this.#externalTranslations, locale) ?? {};
+    // The first of `loaders` to name each namespace, by locale: its place is
+    // the place of the namespace's keys, and of its locale, in the output.
+    const places = new Map<Config.Locale, Map<string, number>>();
 
-      const own = Object.fromEntries(Object.entries(data).filter(([key]) => isNamespaceKey(key, namespace)));
+    loaders.forEach(({ locale, namespace }, place) => {
+      if (typeof namespace !== 'string' || !read(this.#externalTranslations, locale)) return;
 
-      if (!Object.keys(own).length) return acc;
+      const ofLocale = places.get(locale) ?? new Map<string, number>();
 
-      return { ...acc, [locale]: { ...read(acc, locale), ...own } };
-    }, {});
+      if (!ofLocale.has(namespace)) places.set(locale, ofLocale.set(namespace, place));
+    });
+
+    // Each key at the place of the first namespace it belongs to, so a locale
+    // comes in at its first key.
+    const held = new Map<Config.Locale, Array<[string, unknown]>>();
+
+    Array.from(places).flatMap(([locale, ofLocale]) => {
+      const namespaces = namespacesOf(ofLocale.keys());
+      let place = Infinity;
+
+      const earliest = (namespace: string) => {
+        place = Math.min(place, ofLocale.get(namespace) ?? Infinity);
+
+        return false;
+      };
+
+      return Object.entries(read(this.#externalTranslations, locale) ?? {}).flatMap((entry) => {
+        place = Infinity;
+        someNamespace(entry[0], namespaces, earliest);
+
+        return place === Infinity ? [] : [{ locale, entry, place }];
+      });
+    }).sort((a, b) => a.place - b.place).forEach(({ locale, entry }) => {
+      const entries = held.get(locale);
+
+      if (entries) entries.push(entry);
+      else held.set(locale, [entry]);
+    });
+
+    return Object.fromEntries(Array.from(held, ([locale, entries]) => [locale, Object.fromEntries(entries)]));
   }
 
   /** Keeps data held without a loader, to rebuild a namespace from. */
