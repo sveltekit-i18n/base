@@ -1,4 +1,5 @@
 import { I18n } from '@sveltekit-i18n/base';
+import type { Config } from '@sveltekit-i18n/base';
 import { expect, it } from 'vitest';
 
 import { collect, time, timeAsync } from './collect.js';
@@ -124,6 +125,48 @@ it('a delivery into a namespace other loaders fill', async () => {
     record(`a namespace delivered again, filled by ${count} loader${count === 1 ? '' : 's'} (beside ${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => i18n.loadTranslations('en', '/'), {
       setup: () => i18n.invalidate('en', 'shared'),
     }));
+  }
+}, TIMEOUT);
+
+it('a sibling delivery over strings and lists', async () => {
+  const beside = loaders(table(KEYS, 'namespaces'));
+  const sibling = (count: number, value: (n: number) => unknown) => [0, 1].map((n) => ({
+    locale: 'en',
+    namespace: 'lists',
+    ...(n ? { routes: ['/b'] } : {}),
+    loader: async () => Object.fromEntries(Array.from({ length: count }, (_, i) => [`l${i}`, value(n)])),
+  }));
+  const lists = (count: number, from: number, to: number) => sibling(count, (n) => Array.from({ length: n ? to : from }, (_, item) => `v${n}_${item}`));
+  const nested = (levels: number, value: unknown) => Array.from({ length: levels }).reduce((below) => ({ d: below }), value);
+  const deep = (levels: number) => [0, 1].map((n) => ({
+    locale: 'en',
+    namespace: 'lists',
+    ...(n ? { routes: ['/b'] } : {}),
+    loader: async () => ({ l0: ['v1_0'], deep: nested(levels, n ? [] : Array.from({ length: 200 }, (_, item) => `v${item}`)) }),
+  }));
+  const rows: Record<string, [Config.T, string, string]> = {
+    [`setRoute, a sibling loader replacing ${n(KEYS)} strings`]: [{ parser, log, loaders: sibling(KEYS, (n) => `v${n}`) }, 'lists.l0', 'v1'],
+    [`setRoute, a sibling loader shortening 100 lists of 10 to 5 items (beside ${n(KEYS)} keys)`]: [{ parser, log, loaders: [...beside, ...lists(100, 10, 5)] }, 'lists.l0.4', 'v1_4'],
+    [`setRoute, a sibling loader shortening a list of 10 to 5 items (beside ${n(KEYS)} keys)`]: [{ parser, log, loaders: [...beside, ...lists(1, 10, 5)] }, 'lists.l0.4', 'v1_4'],
+    [`setRoute, a sibling loader replacing ${n(1_000)} lists of 10 items by as long ones`]: [{ parser, log, loaders: lists(1_000, 10, 10) }, 'lists.l0.4', 'v1_4'],
+    ...Object.fromEntries([12, 40].map((levels) => [
+      `setRoute, a sibling loader emptying a list of 200 items ${levels} levels deep (beside ${n(KEYS)} keys)`,
+      [{ parser, log, loaders: [...beside, ...deep(levels)] }, 'lists.l0.0', 'v1_0'],
+    ])),
+  };
+
+  for (const [name, [config, hit, value]] of Object.entries(rows)) {
+    let i18n = new I18n(config);
+
+    record(name, 'time', 'ms', await timeAsync(() => i18n.setRoute('/b'), {
+      setup: async () => {
+        i18n = new I18n(config);
+        await i18n.loadTranslations('en', '/a');
+        gc();
+      },
+    }));
+
+    expect(i18n.t(hit)).toBe(value);
   }
 }, TIMEOUT);
 

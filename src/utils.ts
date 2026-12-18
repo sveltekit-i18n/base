@@ -980,12 +980,29 @@ const dotted = (input: any, preserveArrays: boolean | undefined, depth: number, 
 
 export const toDotNotation: DotNotation.T = (input, preserveArrays, parentKey) => dotted(input, preserveArrays, 0, parentKey);
 
+// Told of each place where a merge kept the incoming value over the one there,
+// under the key the dot notation gives that place below the merge's `path`.
+type OnConflict = (path: string, current: unknown, incoming: unknown) => void;
+
+// Whom a merge tells of its conflicts: of every one, or, without `leaves`, of
+// those where either value is an object, so a leaf over a leaf costs nothing.
+interface Conflicts {
+  readonly onConflict: OnConflict;
+  readonly leaves: boolean;
+}
+
+const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null;
+
+const tells = (conflicts: Conflicts | undefined, current: unknown, incoming: unknown): conflicts is Conflicts => (
+  !!conflicts && (conflicts.leaves || isObject(current) || isObject(incoming))
+);
+
 // Merges `source` into a null-prototype copy of `target`, mutated in place
 // (rebuilding per key is quadratic) and given `Object.prototype` once the last
 // key is written — a literal '__proto__' key stays an own property instead of
 // reaching the prototype setter. A `source` without keys leaves `target` as it
 // is.
-const mergeBranch = (target: any, source: any, path: string, onConflict: ((path: string) => void) | undefined, into: (merged: any) => any): Branch => {
+const mergeBranch = (target: any, source: any, path: string, conflicts: Conflicts | undefined, into: (merged: any) => any): Branch => {
   const output: any = Object.assign(Object.create(null), target);
   const keys = Object.keys(source);
 
@@ -1001,12 +1018,12 @@ const mergeBranch = (target: any, source: any, path: string, onConflict: ((path:
         const current = read(output, key);
 
         if (isMergeable(current) && isMergeable(value)) {
-          return mergeBranch(current, value, `${path}.${key}`, onConflict, (merged) => {
+          return mergeBranch(current, value, path ? `${path}.${key}` : key, conflicts, (merged) => {
             output[key] = merged;
           });
         }
 
-        onConflict?.(`${path}.${key}`);
+        if (tells(conflicts, current, value)) conflicts.onConflict(path ? `${path}.${key}` : key, current, value);
       }
 
       output[key] = value;
@@ -1021,10 +1038,9 @@ const mergeBranch = (target: any, source: any, path: string, onConflict: ((path:
 // one namespace, a later load, a second `addTranslations` — contributes to it
 // instead of replacing it. Plain objects merge branch by branch; anything else
 // is a leaf, and a leaf collision has no merge to perform, so the incoming
-// value is kept. Only callers for which a collision means an authoring mistake
-// pass `onConflict`.
-const merged = (target: any, source: any, path: string, onConflict: ((path: string) => void) | undefined, depth: number): any => {
-  if (depth === RECURSION_DEPTH) return walk(mergeBranch(target, source, path, onConflict, itself), depth);
+// value is kept, and `conflicts` is told of it.
+const merged = (target: any, source: any, path: string, conflicts: Conflicts | undefined, depth: number): any => {
+  if (depth === RECURSION_DEPTH) return walk(mergeBranch(target, source, path, conflicts, itself), depth);
 
   const keys = Object.keys(source);
 
@@ -1039,11 +1055,11 @@ const merged = (target: any, source: any, path: string, onConflict: ((path: stri
       const current = read(output, key);
 
       if (isMergeable(current) && isMergeable(value)) {
-        output[key] = merged(current, value, `${path}.${key}`, onConflict, depth + 1);
+        output[key] = merged(current, value, path ? `${path}.${key}` : key, conflicts, depth + 1);
         continue;
       }
 
-      onConflict?.(`${path}.${key}`);
+      if (tells(conflicts, current, value)) conflicts.onConflict(path ? `${path}.${key}` : key, current, value);
     }
 
     output[key] = value;
@@ -1052,14 +1068,140 @@ const merged = (target: any, source: any, path: string, onConflict: ((path: stri
   return Object.setPrototypeOf(output, Object.prototype);
 };
 
-export const mergeTranslations = (target: any, source: any, path: string, onConflict?: (path: string) => void): any => {
+const mergeTold = (target: any, source: any, path: string, conflicts: Conflicts | undefined): any => {
   if (!isMergeable(target) || !isMergeable(source)) {
-    onConflict?.(path);
+    if (tells(conflicts, target, source)) conflicts.onConflict(path, target, source);
 
     return source;
   }
 
-  return merged(target, source, path, onConflict, 0);
+  return merged(target, source, path, conflicts, 0);
+};
+
+export const mergeTranslations = (target: any, source: any, path: string, onConflict?: OnConflict): any => (
+  mergeTold(target, source, path, onConflict && { onConflict, leaves: true })
+);
+
+// `mergeTranslations` telling `onReplaced` only of a place where either value
+// is an object.
+export const mergeReplacing = (target: any, source: any, path: string, onReplaced: OnConflict): any => (
+  mergeTold(target, source, path, { onConflict: onReplaced, leaves: false })
+);
+
+const walkedForOutput = (value: any, preserveArrays: boolean): boolean => (Array.isArray(value) ? !preserveArrays : isMergeable(value));
+
+const isEnumerable = (value: any, key: string): boolean => Object.prototype.propertyIsEnumerable.call(value, key);
+
+// Adds to `keys` the keys the dot notation gives `value` under `prefix`.
+const addOutputKeys = (keys: string[], value: any, prefix: string, preserveArrays: boolean): void => {
+  if (!walkedForOutput(value, preserveArrays)) {
+    keys.push(prefix);
+
+    return;
+  }
+
+  for (const key of Object.keys(toDotNotation(value, preserveArrays, prefix) ?? {})) keys.push(key);
+};
+
+// Adds to `keys` the keys the dot notation gives `current` under `prefix` and
+// does not give `incoming`, which replaced it whole: what a list lost with its
+// length, an object inside one with a key, and either with its shape. It
+// reads `current` alone wherever both hold the same keys.
+export const addReplacedKeys = (keys: string[], current: any, incoming: any, prefix: string, preserveArrays: boolean): void => {
+  if (!walkedForOutput(current, preserveArrays) && !walkedForOutput(incoming, preserveArrays)) return;
+
+  const pairs: Array<[any, any, string]> = [[current, incoming, prefix]];
+
+  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
+    const [was, is, at] = pair;
+    const walked = walkedForOutput(was, preserveArrays);
+
+    if (walked !== walkedForOutput(is, preserveArrays)) {
+      addOutputKeys(keys, was, at, preserveArrays);
+    } else if (walked) {
+      for (const key of Object.keys(was)) {
+        if (!isEnumerable(is, key)) addOutputKeys(keys, was[key], at ? `${at}.${key}` : key, preserveArrays);
+        else if (walkedForOutput(was[key], preserveArrays) || walkedForOutput(is[key], preserveArrays)) pairs.push([was[key], is[key], at ? `${at}.${key}` : key]);
+      }
+    }
+  }
+};
+
+// The most segments of a key `spelled` follows. It tries each prefix of what
+// is left of the key at each level, so a key costs it the square of its
+// segments: past this, the whole dot notation of a table of 10,000 keys costs
+// less than 200 such keys do.
+const SPELLED_SEGMENTS = 16;
+
+// What `raw`, a locale's raw table, holds for `key` of its dot notation: the
+// value in a list, an empty list when nothing spells the key, and `undefined`
+// when two of its keys could or the key is too long to follow, which the whole
+// dot notation settles. It reads no more of the table than the key names.
+const spelled = (raw: any, key: string, preserveArrays: boolean): [] | [unknown] | undefined => {
+  if (!walkedForOutput(raw, preserveArrays)) return [];
+
+  for (let end = key.indexOf('.'), segments = 1; end >= 0; end = key.indexOf('.', end + 1), segments += 1) {
+    if (segments === SPELLED_SEGMENTS) return undefined;
+  }
+
+  let at = raw;
+  let rest = key;
+  let bare = true;
+
+  for (;;) {
+    const ways: Array<{ value: any; rest: string; bare: boolean; ends: boolean }> = [];
+
+    // Below no prefix, an empty key adds nothing to the output key.
+    if (bare && isEnumerable(at, '')) ways.push({ value: at[''], rest, bare, ends: rest === '' });
+
+    for (let end = rest.indexOf('.'); ; end = rest.indexOf('.', end + 1)) {
+      const name = end < 0 ? rest : rest.slice(0, end);
+
+      if (!(bare && name === '') && isEnumerable(at, name)) ways.push({ value: at[name], rest: end < 0 ? '' : rest.slice(end + 1), bare: false, ends: end < 0 });
+
+      if (end < 0) break;
+    }
+
+    const open = ways.filter((way) => (walkedForOutput(way.value, preserveArrays) ? way.bare || !way.ends : way.ends));
+
+    if (open.length > 1) return undefined;
+
+    if (!open.length) return [];
+
+    const [way] = open;
+
+    if (!walkedForOutput(way.value, preserveArrays)) return [toDotNotation(way.value, preserveArrays)];
+
+    at = way.value;
+    rest = way.rest;
+    bare = way.bare;
+  }
+};
+
+// `input` merged into `table`, both a locale dot-notated, where each of
+// `keys`, which a merge replaced the value of, is as `input` sets it, else as
+// `raw`, the locale as merged, still spells it, else gone.
+export const mergeWithout = (table: any, input: any, keys: readonly string[], raw: any, preserveArrays: boolean): any => {
+  const merged = mergeTranslations(table, input, '');
+
+  if (!isMergeable(table) || !isMergeable(input)) return merged;
+
+  let output: any;
+  let whole: any;
+
+  for (const key of keys) {
+    if (!hasOwn(merged, key) || hasOwn(input, key)) continue;
+
+    const found = spelled(raw, key, preserveArrays) ?? (hasOwn(whole ??= toDotNotation(raw, preserveArrays) ?? {}, key) ? [read(whole, key)] : []);
+
+    // The merge copied the table unless `input` holds no key.
+    output ??= merged === table ? Object.assign(Object.create(null), table) : Object.setPrototypeOf(merged, null);
+
+    if (found.length) output[key] = found[0];
+    else delete output[key];
+  }
+
+  return output ? Object.setPrototypeOf(output, Object.prototype) : merged;
 };
 
 const maskBranch = (target: any, source: any, into: (masked: any) => any): Branch => {
@@ -1100,8 +1242,6 @@ export const maskTranslations = (target: any, source: any): any => {
 
   return walk(maskBranch(target, source, itself));
 };
-
-const walkedForOutput = (value: any, preserveArrays: boolean): boolean => (Array.isArray(value) ? !preserveArrays : isMergeable(value));
 
 // `target` as it stands once its leaves under `keys` are gone, or `undefined`
 // ones: as it is when it lost nothing, an array when it was one and lost no

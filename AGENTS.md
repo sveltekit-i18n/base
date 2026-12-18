@@ -567,7 +567,28 @@ repositories:
 - **Preprocessing.** `addTranslations` applies `preprocess` (`'full'` default |
   `'preserveArrays'` | `'none'` | custom fn) via `toDotNotation`.
   `rawTranslations` is pre-preprocess; `translations` is post-preprocess. Keep
-  both consistent.
+  both consistent. A merge preprocesses the incoming data alone and merges it
+  into the table, so `#merged` collects, from each value the raw merge
+  replaced (`mergeReplacing` tells, under its dot-notated key, each place
+  where either value is an object, and never a leaf over a leaf), the keys
+  the dot notation gave it and does not give what replaced it
+  (`addReplacedKeys`, a walk of the two values side by side, which goes on
+  only into a pair of children the dot notation walks one of: what a list
+  lost with its length, an object inside one with a key, either with its
+  shape) — none where the new value holds a leaf at every place the old one
+  held one. `mergeWithout` then takes those keys out of the merge's own
+  copy of the table, but for one the incoming data sets or the raw table
+  still spells another way (`spelled`, which follows the key down the raw
+  table and leaves a key that two of its keys could spell, or one of more
+  than 16 segments, to the whole dot notation of the locale's raw table,
+  built once per merge), so the work follows the replaced values, and reads the whole
+  table only for such a key. The 16 is where the two cost the same, measured
+  for 200 lost keys beside a table of 10,000, not a limit of §11: a key of more segments still loses what it should. A
+  custom `preprocess` is handed the locale's merged raw table instead, and
+  its output replaces the locale's table, exactly when a key was collected,
+  lists read as `'full'` walks them; otherwise it is handed the incoming data
+  alone, as before. Nothing is collected under `'none'`, whose table merges
+  as the raw one does, nor for a locale the caller derives whole.
 
 ## Invariants — do NOT break these without explicit user sign-off
 

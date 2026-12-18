@@ -163,6 +163,13 @@ config-time `logger.error` reports such namespaces, but the loader still runs):
   because one of its loaders delivered again, or a reconfiguration keeping, as
   seed data, what the loaders it dropped delivered — not when a later load
   simply overrides an earlier one.
+  Under the built-in [`preprocess`](#preprocess) modes, a value that replaces
+  one of another shape — a plain value, a list or a branch — and a list that
+  replaces a list replace it whole in both tables, whichever load brings it:
+  a list delivered shorter leaves no item of the longer one in
+  `translations`. What a [custom `preprocess`](#custom-function) keeps of the
+  replaced value depends on when it is handed the whole table, as that
+  section says.
 
 **Each loader is recorded on its own.** A loader that has run does not count
 for its siblings, so a namespace can be split into `routes`-scoped chunks —
@@ -922,6 +929,29 @@ see [`'none'`](#none)).
 The function is called once per locale with that locale's table. Its top-level
 keys are the loader `namespace`s – or the keys you passed to `addTranslations()` –
 with each payload nested underneath.
+
+Data merged into a locale that holds some already — from a loader delivering
+for the first time, [`addTranslations()`](#addtranslationstranslations) or
+[`hydrate()`](#hydrateenvelope) — is handed to it alone, and what it returns
+is merged into the locale's table. It is handed the locale's whole merged
+table instead, and what it returns replaces the locale's table, in two cases:
+when the locale is rebuilt, as after a loader delivered again, and when the
+merge replaced a value in
+[`rawTranslations`](#translations--rawtranslations) by one that does not hold
+a plain value (a string, a number, a boolean, `null`) at every place where
+the old one held one. Places are compared key by key and index
+by index, at any depth, as [`'full'`](#full-default) reads them: a shorter
+list, an item of a list that lost a key, a list or an object where a plain
+value stood, and a plain value where a list or an object holding one stood
+hand it the whole table; a plain value over a plain value, and a list that
+holds a plain value at every place where the old one held one, hand it the
+incoming data alone. Objects outside a list merge key by key, so a merge
+never replaces one object by another. Handed the incoming data alone, its
+output is merged over what it returned for the old value, and keeps what it
+does not overwrite: `(table) => toDotNotation(table, true)`, which keeps
+lists whole, still holds the list `['a', 'b']` under `common.list` once the
+object `{ 0: 'x', 1: 'y' }` replaced it, beside `common.list.0` and
+`common.list.1`.
 
 Should it throw, what brought the data keeps none of it: neither table
 changes, and no loader counts as loaded, so the next trigger runs them.
@@ -4808,6 +4838,24 @@ and ignored a number; 3.6 reads it as the loader's
 `number | false`. JavaScript that passed `false` got `0` in 3.5, a window that
 is always stale; 3.6 reads it as [no caching by the core](#no-caching-by-the-core),
 which differs from `0` as that section lists.
+
+**Under the built-in modes, a key that changes its shape leaves nothing behind in `translations`.** In
+3.5, data merged over a key of another shape — under
+[`'full'`](#full-default), a shorter list over a longer one, an item of a
+list that lost a key, a string over a branch or a list, or the reverse;
+under [`'preserveArrays'`](#preservearrays), a string or a list over a
+branch, or the reverse — from a loader delivering for the
+first time, [`addTranslations()`](#addtranslationstranslations) or
+[`hydrate()`](#hydrateenvelope), replaced the value in `rawTranslations` but
+left the keys of the old one in `translations`, where `t()` still found them.
+In 3.6 they go under both modes, as they already did when the namespace was
+rebuilt; [`'none'`](#none) never kept any. A
+[custom `preprocess`](#custom-function) is called with the locale's whole
+table instead of the incoming data alone, and its output replaces the
+locale's table, when the merge replaced a value by one that does not hold a
+plain value at every place where the old one held one, as that section
+defines; any other merge calls it as 3.5 did, so what it returned for the
+old value stays unless what it returns for the new one overwrites it.
 
 ---
 
