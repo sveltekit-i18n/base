@@ -345,8 +345,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   #inflight = new Set<InflightLoad>();
 
   // The loaders' fetches in flight, which loads from the same route share
-  // wherever their selections differ.
-  #fetches = new Set<Fetch>();
+  // wherever their selections differ: each loader's, by its route. A loader's
+  // params follow from the route, so a route holds two of its fetches at most:
+  // for the params its routes capture, and for none.
+  #fetches = new Map<Loader.Resolved, Map<string, Fetch[]>>();
 
   // The control flow of a shared fetch already reported: every load it
   // rejects gets it, and it was thrown once.
@@ -690,7 +692,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const key = this.#inflightKey(resolved, target, matching);
     const requests = this.#unloaded(matching);
     const fresh = requests.filter(({ loader }) => loader.cache === false);
-    const fetching = new Set(this.#fetches);
+    const fetching = new Set(fresh.flatMap((request) => this.#fetchOf(request, target) ?? []));
     const isFresh = ({ request }: Fetch) => fresh.some(({ loader, signature }) => request.loader === loader && request.signature === signature);
 
     const earlier = Array.from(this.#inflight).filter(({ fetches }) => fetches.some((fetch) => fetch.route !== target && isFresh(fetch)));
@@ -698,7 +700,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // A fetch of a loader with `cache: false` that delivered before the request
     // is no answer to it, so a load that holds one is not joined.
     const joinable = requests.length ? this.#joinable(key, requests) : undefined;
-    const joined = joinable?.fetches.filter(isFresh).every((fetch) => this.#fetches.has(fetch)) ? joinable : undefined;
+    const joined = joinable?.fetches.filter(isFresh).every((fetch) => this.#fetchOf(fetch.request, fetch.route) === fetch) ? joinable : undefined;
     const entry = joined ?? (requests.length ? this.#start(resolved, target, key, requests, [], []) : undefined);
     const fetches = entry?.fetches ?? [];
 
@@ -1129,9 +1131,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const started: Array<{ fetch: Fetch; outcome: { resolve: (fetched: Fetched) => void; reject: (reason: unknown) => void } }> = [];
 
     const fetches = requests.map((request) => {
-      const shared = Array.from(this.#fetches).find((fetch) => fetch.route === route
-        && fetch.request.loader === request.loader
-        && fetch.request.signature === request.signature);
+      const shared = this.#fetchOf(request, route);
 
       if (shared) return shared;
 
@@ -1139,7 +1139,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       const fetch: Fetch = { request, route, outcome: new Promise<Fetched>((resolve, reject) => { outcome = { resolve, reject }; }) };
 
-      this.#fetches.add(fetch);
+      const ofLoader = this.#fetches.get(request.loader) ?? new Map<string, Fetch[]>();
+
+      this.#fetches.set(request.loader, ofLoader.set(route, [...ofLoader.get(route) ?? [], fetch]));
       started.push({ fetch, outcome });
 
       return fetch;
@@ -1150,7 +1152,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       started.forEach(({ fetch, outcome }) => {
         const release = (fetched?: Fetched) => {
-          if (!fetched?.deliveries.length || fetch.request.loader.cache === false) this.#fetches.delete(fetch);
+          if (!fetched?.deliveries.length || fetch.request.loader.cache === false) this.#dropFetch(fetch);
         };
 
         fetchTranslation(fetch.request, route).then((fetched) => {
@@ -1164,6 +1166,25 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     };
 
     return { fetches, run };
+  }
+
+  /** The fetch in flight that answers `request` from `route`. */
+  #fetchOf({ loader, signature }: LoadRequest, route: string): Fetch | undefined {
+    return this.#fetches.get(loader)?.get(route)?.find((fetch) => fetch.request.signature === signature);
+  }
+
+  /** Takes `fetch` out of the table, and no later fetch that took its place. */
+  #dropFetch(fetch: Fetch): void {
+    const { request: { loader }, route } = fetch;
+    const ofLoader = this.#fetches.get(loader);
+    const ofRoute = ofLoader?.get(route)?.filter((held) => held !== fetch);
+
+    if (!ofLoader || !ofRoute) return;
+
+    if (ofRoute.length) ofLoader.set(route, ofRoute);
+    else ofLoader.delete(route);
+
+    if (!ofLoader.size) this.#fetches.delete(loader);
   }
 
   /**
@@ -1739,8 +1760,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       [...loaders, ...unparked.map(({ request }) => request.loader)].filter(covers).forEach((loader) => severed.add(loader));
     });
 
-    this.#fetches.forEach((fetch) => {
-      if (covers(fetch.request.loader)) this.#fetches.delete(fetch);
+    this.#fetches.forEach((_, loader) => {
+      if (covers(loader)) this.#fetches.delete(loader);
     });
   }
 
@@ -2238,7 +2259,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /** Takes the fetches `entry` waited on out of the table, once what they delivered is applied or parked. */
   #release({ fetches }: InflightLoad): void {
-    fetches.forEach((fetch) => this.#fetches.delete(fetch));
+    fetches.forEach((fetch) => this.#dropFetch(fetch));
   }
 
   /** What is parked for `requests`, for the load that applies it once it settles. */
