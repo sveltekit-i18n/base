@@ -2075,6 +2075,33 @@ describe('i18n instance', () => {
       expect(instance.translations.en).toEqual({ 'item.id': '2' });
       expect(loader).toHaveBeenCalledTimes(2);
     });
+    it('shows what lands last for params two routes ask of a loader, whichever route asked last', async () => {
+      const item = held();
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [{ namespace: 'item', locale: 'en', routes: [/^\/(?:item|alt)\/(?<id>\d+)$/], loader: item.loader }],
+      });
+      const opened = instance.loadTranslations('en', '/item/1');
+
+      item.calls[0].resolve({ at: '/item/1' });
+      await opened;
+
+      const left = instance.setRoute('/item/2');
+      const current = instance.setRoute('/alt/2');
+
+      item.calls[2].resolve({ at: '/alt/2' });
+      await current;
+      expect(instance.t('item.at')).toBe('/alt/2');
+
+      // The superseded load asked for the same params, so its delivery lands
+      // over the later one; the locale and the route stay the later request's.
+      item.calls[1].resolve({ at: '/item/2' });
+      await left;
+      expect(instance.snapshot({ records: true }).route).toBe('/alt/2');
+      expect(instance.locale).toBe('en');
+      expect(instance.t('item.at')).toBe('/item/2');
+    });
     it('applies what a load for a route left delivers while it replaces nothing', async () => {
       const resolvers: Record<string, () => void> = {};
       const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'common', locale: 'en', loader: async () => ({ ok: 'yes' }) }, itemLoader(resolvers)] });
@@ -3261,6 +3288,78 @@ describe('i18n loading concurrency', () => {
     await first;
 
     expect(instance.locale).toBe('cs');
+  });
+
+  it('never shows a locale a later request superseded, and switches the locale and its tables together', async () => {
+    const gates: Record<string, () => void> = {};
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: ['en', 'cs', 'de'].map((locale) => ({
+        namespace: 'common',
+        locale,
+        loader: async () => {
+          if (locale !== 'en') await new Promise<void>((resolve) => { gates[locale] = resolve; });
+
+          return { greeting: `Hello ${locale}` };
+        },
+      })),
+    });
+
+    await instance.loadTranslations('en', '/');
+
+    // Every state an effect saw, each once: the tables the superseded switch
+    // lands re-run it.
+    const shown: string[] = [];
+    const stop = effect(() => {
+      const state = `${instance.locale}: ${instance.t('common.greeting')}`;
+
+      if (state !== shown.at(-1)) shown.push(state);
+    });
+    const toCs = instance.setLocale('cs');
+    const toDe = instance.setLocale('de');
+
+    await vi.waitFor(() => expect(Object.keys(gates)).toEqual(['cs', 'de']));
+
+    // The superseded switch settles first: it lands its tables, and shows nothing.
+    gates.cs();
+    await toCs;
+    flushSync();
+    expect(instance.locale).toBe('en');
+    expect(instance.t('common.greeting')).toBe('Hello en');
+    expect(instance.translations.cs).toEqual({ 'common.greeting': 'Hello cs' });
+
+    gates.de();
+    await toDe;
+    flushSync();
+    expect(instance.locale).toBe('de');
+    expect(instance.t('common.greeting')).toBe('Hello de');
+    stop();
+
+    if (effectsRun) expect(shown).toEqual(['en: Hello en', 'de: Hello de']);
+  });
+
+  it('switches to a locale one of whose loaders fails soft, showing the rest', async () => {
+    const errors: unknown[][] = [];
+    const down = new Error('down');
+    const extra = vi.fn(async () => { throw down; });
+    const instance = new i18n({
+      parser: valueParser,
+      log: { level: 'error', logger: { error: (...args: unknown[]) => { errors.push(args); }, warn: () => {}, debug: () => {} } },
+      loaders: [
+        { namespace: 'common', locale: ['en', 'cs'], loader: async ({ locale }: Loader.Props) => ({ greeting: `Hello ${locale}` }) },
+        { namespace: 'extra', locale: 'cs', loader: extra },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/');
+    await instance.setLocale('cs');
+
+    expect(instance.locale).toBe('cs');
+    expect(instance.t('common.greeting')).toBe('Hello cs');
+    expect(instance.t('extra.title')).toBe('extra.title');
+    expect(extra).toHaveBeenCalledTimes(1);
+    expect(errors.filter(([message]) => typeof message === 'string' && message.includes("Verify your 'cs' > 'extra' Loader"))).toEqual([["[i18n]: Failed to load translation. Verify your 'cs' > 'extra' Loader.", down]]);
   });
 
   it('an unknown requested locale does not block activation of a completed load', async () => {
@@ -6501,6 +6600,68 @@ describe('i18n warm loads', () => {
       clock.mockRestore();
     }
   });
+
+  it('lets `l` translate in a locale it filled, and in a locale captured before a switch', async () => {
+    const calls: string[] = [];
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [['en', 'Hello'], ['cs', 'Ahoj'], ['de', 'Hallo']].map(([locale, greeting]) => ({
+        namespace: 'common',
+        locale,
+        loader: async () => { calls.push(locale); return { greeting }; },
+      })),
+    });
+
+    await instance.loadTranslations('en', '/');
+    await instance.loadTranslations('cs', '/', { activate: false });
+
+    expect(instance.locale).toBe('en');
+    expect(instance.t('common.greeting')).toBe('Hello');
+    expect(instance.l('cs', 'common.greeting')).toBe('Ahoj');
+
+    // `l` loads nothing: a locale not loaded reads as a missing key.
+    expect(instance.l('de', 'common.greeting')).toBe('common.greeting');
+    expect(calls).toEqual(['en', 'cs']);
+
+    // Captured before the work awaits anything, as a background job does.
+    const captured = instance.locale;
+
+    if (!captured) throw new Error('no locale is active');
+
+    await instance.setLocale('cs');
+    expect(instance.t('common.greeting')).toBe('Ahoj');
+    expect(instance.l(captured, 'common.greeting')).toBe('Hello');
+    expect(calls).toEqual(['en', 'cs']);
+
+    // A locale other than the active one keeps the params it holds until an
+    // activating trigger for it on a route that asks for the others applies them.
+    const item = vi.fn(async ({ locale, params }: Loader.Props) => ({ id: `${locale} ${params.id}` }));
+    const withParams = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'item', locale: ['en', 'cs'], routes: [/^\/item\/(?<id>\d+)$/], loader: item }] });
+
+    await withParams.loadTranslations('en', '/item/1');
+    await withParams.loadTranslations('cs', '/item/1', { activate: false });
+    await withParams.loadTranslations('cs', '/item/2', { activate: false });
+    expect(withParams.l('cs', 'item.id')).toBe('cs 1');
+
+    await withParams.setRoute('/item/2');
+    expect(withParams.t('item.id')).toBe('en 2');
+    expect(withParams.l('cs', 'item.id')).toBe('cs 1');
+
+    await withParams.setLocale('cs');
+    expect(withParams.t('item.id')).toBe('cs 2');
+    expect(item).toHaveBeenCalledTimes(4);
+
+    // A fallback locale of the active one rides its triggers.
+    const fallback = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: [{ namespace: 'item', locale: ['en', 'cs'], routes: [/^\/item\/(?<id>\d+)$/], loader: item }] });
+
+    await fallback.loadTranslations('cs', '/item/2');
+    expect(fallback.l('en', 'item.id')).toBe('en 2');
+
+    await fallback.setRoute('/item/3');
+    expect(fallback.t('item.id')).toBe('cs 3');
+    expect(fallback.l('en', 'item.id')).toBe('en 3');
+  });
 });
 
 describe('i18n loadNamespace', () => {
@@ -9161,6 +9322,26 @@ describe('i18n preload', () => {
     expect(instance.t('item.title')).toBe('item 3');
   });
 
+  it('refreshes what a loader that runs again shows, and nothing else, when a preload nobody commits lands', async () => {
+    const source = { version: 1 };
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [{ namespace: 'live', locale: 'en', cache: false, loader: async () => ({ title: `v${source.version}` }) }],
+    });
+
+    await instance.loadTranslations('en', '/');
+    expect(instance.t('live.title')).toBe('v1');
+
+    source.version = 2;
+    await instance.preload('en', '/other');
+
+    expect(instance.locale).toBe('en');
+    expect(instance.snapshot({ records: true }).route).toBe('/');
+    expect(instance.loading).toBe(false);
+    expect(instance.t('live.title')).toBe('v2');
+  });
+
   it('shows the params of its own preload when an earlier preload of other params lands after it', async () => {
     const gate = held();
     const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'item', locale: 'en', routes: items, loader: gate.loader }] });
@@ -9759,6 +9940,44 @@ describe('i18n preload', () => {
     await expect(instance.preload('en', '/secret')).rejects.toBe(redirect);
     expect(instance.locale).toBe('en');
     expect(instance.snapshot({ records: true }).route).toBe('/');
+  });
+
+  it('settles with an activating call whose load it shares, rejecting with its control flow', async () => {
+    const redirect: unknown = { status: 307, location: '/login' };
+    const secret = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log: quiet,
+      loaders: [
+        { namespace: 'common', locale: 'en', loader: async () => ({ greeting: 'Hello' }) },
+        { namespace: 'common', locale: 'cs', loader: async () => ({ greeting: 'Ahoj' }) },
+        { namespace: 'secret', locale: 'en', routes: ['/secret'], loader: secret.loader },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/');
+
+    const call = instance.setRoute('/secret');
+    const preloading = instance.preload('en', '/secret');
+
+    secret.calls[0].reject(redirect);
+    await expect(call).rejects.toBe(redirect);
+    await expect(preloading).rejects.toBe(redirect);
+    expect(secret.loader).toHaveBeenCalledTimes(1);
+    expect(instance.snapshot({ records: true }).route).toBe('/');
+
+    // Once a later request supersedes the call, the load it shares discards the
+    // control flow, and the preload resolves with the call.
+    const superseded = instance.setRoute('/secret');
+    const shared = instance.preload('en', '/secret');
+    const switched = instance.setLocale('cs');
+
+    secret.calls[1].reject(redirect);
+    await expect(superseded).resolves.toBeUndefined();
+    await expect(shared).resolves.toBeDefined();
+    await switched;
+    expect(secret.loader).toHaveBeenCalledTimes(2);
+    expect(instance.locale).toBe('cs');
   });
 
   it('resolves to `undefined` once the instance is destroyed, or when no locale resolves', async () => {
@@ -11095,6 +11314,33 @@ describe('i18n destroy', () => {
     expect(instance.locale).toBeUndefined();
   });
 
+  it('keeps the locale it shows when destroyed while a switch loads', async () => {
+    const cs = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'common', locale: 'en', loader: async () => ({ greeting: 'Hello' }) },
+        { namespace: 'common', locale: 'cs', loader: cs.loader },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/');
+
+    const switching = instance.setLocale('cs');
+
+    await vi.waitFor(() => expect(cs.calls).toHaveLength(1));
+    instance.destroy();
+    expect(instance.loading).toBe(false);
+
+    cs.calls[0].resolve({ greeting: 'Ahoj' });
+    await switching;
+
+    expect(instance.locale).toBe('en');
+    expect(instance.t('common.greeting')).toBe('Hello');
+    expect(instance.rawTranslations).not.toHaveProperty('cs');
+  });
+
   it('discards the load of a loader that destroys the instance before its first `await`', async () => {
     const error = vi.fn();
     const redirect: unknown = { status: 303, location: '/login' };
@@ -11340,6 +11586,11 @@ describe('type inference', () => {
     instance.t('common.plural', { mode: 'few', total: 12 });
     // @ts-expect-error missing payload behind a discriminated union
     instance.t('common.plural');
+    instance.l('cs', 'common.placeholder', { value: 'a' });
+    // @ts-expect-error unknown translation key, in an explicit locale too
+    instance.l('cs', 'common.unknown');
+    // @ts-expect-error missing payload, in an explicit locale too
+    instance.l('cs', 'common.placeholder');
 
     // A key that is a union has to satisfy every key it might be.
     const eitherKey = 'common.placeholder' as 'common.no_placeholder' | 'common.placeholder';
