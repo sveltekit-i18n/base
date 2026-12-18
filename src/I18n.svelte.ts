@@ -76,9 +76,9 @@ type Preload = { config: object | undefined; epoch: number; locale: Config.Local
 
 /**
  * One loader's fetch in flight, which every load from its route that asks the
- * loader for the same params waits on.
+ * loader for the same params waits on, and the last request that asked for it.
  */
-type Fetch = { request: LoadRequest; route: string; outcome: Promise<Fetched> };
+type Fetch = { request: LoadRequest; route: string; outcome: Promise<Fetched>; asked: number };
 
 /**
  * The locales a key missing from `locale` is read in under `config`, and their
@@ -97,6 +97,8 @@ type InflightLoad = {
   severed: Set<Loader.Resolved>;
   calls: Call[];
   unparked: Unparked[];
+  /** Whether it is a preload's that no other trigger joined: it replaces nothing that is shown. */
+  uncommitted: boolean;
 };
 
 /**
@@ -310,6 +312,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   // The delivery each seed's masked copy in `#deliveries` stands for: a seed is
   // no replacement, so what counts on a delivery counts on its copy.
   #maskedFrom = new WeakMap<Delivery, Delivery>();
+
+  // The requests asked so far, counted: a delivery of the params a loader
+  // shows for a later request is superseded.
+  #asking = 0;
 
   #externalTranslations: Translations.SerializedTranslations = {};
 
@@ -686,8 +692,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * `cache` window, ends the pass a hand-off serves, and runs a loader with
    * `cache: false` — sharing a fetch of it for the same params and route
    * already in flight. Like `{ activate: false }` it writes neither the locale
-   * nor the route, does not count towards `loading`, and lands what it fetched
-   * as a warm load does. It resolves to a token for the next activating call of
+   * nor the route and does not count towards `loading`, and it replaces nothing
+   * a loader shows: what it fetched fills a loader that shows nothing yet, and
+   * the rest is kept aside, what a loader with `cache: false` fetched on the
+   * token alone. It resolves to a token for the next activating call of
    * that locale and route, which shows what it fetched (see
    * `loadTranslations()`), and to `undefined` once the instance was destroyed
    * or when nothing serves the locale. A loader's `redirect()` or `error()`
@@ -720,7 +728,11 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // is no answer to it, so a load that holds one is not joined.
     const joinable = requests.length ? this.#joinable(key, requests) : undefined;
     const joined = joinable?.fetches.filter(isFresh).every((fetch) => this.#fetchOf(fetch.request, fetch.route) === fetch) ? joinable : undefined;
-    const entry = joined ?? (requests.length ? this.#start(resolved, target, key, requests, [], []) : undefined);
+    const started = joined || !requests.length ? undefined : this.#start(resolved, target, key, requests, [], []);
+
+    if (started) started.uncommitted = true;
+
+    const entry = joined ?? started;
     const fetches = entry?.fetches ?? [];
 
     const preloaded = (entry?.promise ?? Promise.resolve()).then(() => Promise.all(fetches.map(({ outcome }) => outcome))).then((fetched) => {
@@ -1156,7 +1168,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       let outcome!: { resolve: (fetched: Fetched) => void; reject: (reason: unknown) => void };
 
-      const fetch: Fetch = { request, route, outcome: new Promise<Fetched>((resolve, reject) => { outcome = { resolve, reject }; }) };
+      const fetch: Fetch = { request, route, outcome: new Promise<Fetched>((resolve, reject) => { outcome = { resolve, reject }; }), asked: this.#asking };
 
       const ofLoader = this.#fetches.get(request.loader) ?? new Map<string, Fetch[]>();
 
@@ -1440,7 +1452,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
         return [];
       }
 
-      return [{ loader, signature, data: read(read(translations, loader.locale), loader.namespace) ?? {} }];
+      return [{ loader, signature, data: read(read(translations, loader.locale), loader.namespace) ?? {}, asked: 0 }];
     });
 
     // Under the data: it holds the seeds of the namespaces it carries already.
@@ -1864,6 +1876,50 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     return replaced;
   }
 
+  /**
+   * Counts a request on `route`: what the loads in flight from it fetch of
+   * the params it wants now answers it, a fetch that delivered already
+   * included. So does what a loader shows of those params, once the request
+   * is `served` from it — it fetches nothing of that loader — while a load of
+   * another route is in flight to replace it.
+   */
+  #reask(route: string, served: boolean): void {
+    this.#asking += 1;
+
+    const { config, signatures } = this.#wanted;
+
+    if (config === undefined || config !== this.#config) return;
+
+    let elsewhere: Set<Loader.Resolved> | undefined;
+
+    this.#inflight.forEach(({ fetches }) => fetches.forEach((fetch) => {
+      const { loader, signature } = fetch.request;
+
+      if (signatures.get(loader) !== signature) return;
+
+      if (fetch.route === route) fetch.asked = this.#asking;
+      else if (served) elsewhere = (elsewhere ?? new Set<Loader.Resolved>()).add(loader);
+    }));
+
+    elsewhere?.forEach((loader) => {
+      const shown = this.#deliveries.get(loader);
+
+      if (shown && shown.signature === signatures.get(loader) && !this.#needs(loader, shown.signature)) this.#markAsked([shown]);
+    });
+  }
+
+  /** Marks `deliveries` as answering the last request asked, or `asked`. */
+  #markAsked(deliveries: Delivery[], asked = this.#asking): void {
+    deliveries.forEach((delivery) => { delivery.asked = Math.max(asked, delivery.asked); });
+  }
+
+  /** Whether `loader` shows the params of `delivery` for a request asked after it. */
+  #overtaken(delivery: Delivery): boolean {
+    const shown = this.#deliveries.get(delivery.loader);
+
+    return shown?.signature === delivery.signature && shown.asked > delivery.asked;
+  }
+
   /** The params the next trigger asks `loader` for: `null` for none, `undefined` for any. */
   #wantedOf(loader: Loader.Resolved): string | null | undefined {
     const { config, signatures } = this.#wanted;
@@ -1934,6 +1990,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const again = standing.some(({ locale, route }) => route === this.#route && this.#resolveLocale(locale) === resolved);
 
     this.#rewant(!again);
+
+    // The request put back is asked again, so what it fetches from its route
+    // outranks what the undone calls fetched of the same params.
+    if (this.#route !== undefined) this.#reask(this.#route, false);
 
     const changed = !again && (before.locale !== this.#requestedLocale || before.route !== this.#route);
 
@@ -2033,7 +2093,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       // No caller waits on it: what fails here is logged, and never replaces
       // what the failed load rejects with.
       try {
-        this.#applyWanted(this.#claimParked(matching).map(({ delivery }) => delivery));
+        const claimed = this.#claimParked(matching).map(({ delivery }) => delivery);
+
+        this.#markAsked(claimed);
+        this.#applyWanted(claimed);
       } catch (error) {
         logError(loadFailure(locale, route), error);
 
@@ -2056,22 +2119,27 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /**
    * The matching loaders a load has to run: all but those whose own record
-   * holds the params the route yields now. A namespace a plain hand-off
-   * delivered stands in for the record of a loader without params that has
-   * none.
-   * A loader with `cache: false` runs unless a hand-off serves it: its record
-   * only names what it delivered.
+   * holds the params the route yields now.
    */
   #unloaded(matching: LoadRequest[]): LoadRequest[] {
-    return matching.filter(({ loader, signature }) => {
-      if (loader.cache === false) return this.#handedOff.get(loader) !== signature;
+    return matching.filter(({ loader, signature }) => this.#needs(loader, signature));
+  }
 
-      if (this.#parked.get(loader)?.signature === signature) return false;
+  /**
+   * Whether a load has to run `loader` for `signature`: unless its own record
+   * holds those params, or they are parked. A namespace a plain hand-off
+   * delivered stands in for the record of a loader without params that has
+   * none. A loader with `cache: false` runs unless a hand-off serves it: its
+   * record only names what it delivered.
+   */
+  #needs(loader: Loader.Resolved, signature: string): boolean {
+    if (loader.cache === false) return this.#handedOff.get(loader) !== signature;
 
-      if (this.#loaderRecords.has(loader)) return this.#loaderRecords.get(loader) !== signature;
+    if (this.#parked.get(loader)?.signature === signature) return false;
 
-      return signature !== '' || !(read<Loader.Key[]>(this.#namespaceRecords, loader.locale) || []).includes(loader.namespace);
-    });
+    if (this.#loaderRecords.has(loader)) return this.#loaderRecords.get(loader) !== signature;
+
+    return signature !== '' || !(read<Loader.Key[]>(this.#namespaceRecords, loader.locale) || []).includes(loader.namespace);
   }
 
   /**
@@ -2107,6 +2175,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     if (call) {
       call.replaced.wanted = this.#want(matching);
       this.#passHandOff(locale, route);
+      this.#reask(route, true);
     }
 
     return this.#loadSelection(locale, route, this.#inflightKey(locale, route, matching), matching, call ? [call] : [], preload);
@@ -2172,7 +2241,20 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const handed = answered
       .filter(({ request, answer }) => this.#deliveries.get(request.loader) !== answer.delivery)
       .map(({ request, answer }): Unparked => ({ request, delivery: answer.delivery, handed: { shown: answer.shown } }));
-    const unparked = calls.length ? [...this.#claimParked(selected), ...handed] : [];
+    // A warm trigger claims what is parked for a loader that shows nothing:
+    // it fills as what the trigger fetches would, and nothing fetches it again.
+    const unparked = [...this.#claimParked(selected).filter(({ request }) => calls.length || !this.#deliveries.has(request.loader)), ...handed];
+
+    // What serves the trigger answers it: what it claims, and what a token
+    // answered, whether the loader shows it already or the calls show it.
+    if (unparked.length || answered.length) {
+      this.#markAsked([...unparked, ...answered.map(({ answer }) => answer)].flatMap(({ delivery }) => {
+        const shown = this.#deliveries.get(delivery.loader);
+
+        return shown && shown !== delivery && this.#shows(delivery.loader, delivery) ? [delivery, shown] : [delivery];
+      }));
+    }
+
     const refresh = answered.filter(({ answer }) => answer.shared);
 
     if (calls.length) this.#rerecord(answered.map(({ answer }) => answer.delivery).filter((delivery) => this.#deliveries.get(delivery.loader) === delivery));
@@ -2180,7 +2262,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     if (!requests.length) {
       // Nothing to fetch — the locale still becomes active (its data is
       // already present, parked or it has no loaders).
-      if (calls.length) {
+      if (calls.length || unparked.length) {
         try {
           this.#applyWanted(unparked.map(({ delivery }) => delivery));
         } catch (error) {
@@ -2194,7 +2276,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
           return promise;
         }
 
-        this.#activate(locale);
+        if (calls.length) this.#activate(locale);
       }
 
       this.#refresh(locale, route, refresh);
@@ -2259,12 +2341,14 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * severed.
    */
   #join(entry: InflightLoad, calls: Call[], unparked: Unparked[]): Promise<void> {
+    entry.uncommitted = false;
+    entry.unparked = [...entry.unparked, ...unparked];
+
     if (!calls.length) return entry.promise;
 
     if (!entry.calls.length) this.#pending = new Set(this.#pending).add(entry.promise);
 
     entry.calls = [...entry.calls, ...calls];
-    entry.unparked = [...entry.unparked, ...unparked];
 
     return entry.promise;
   }
@@ -2286,13 +2370,25 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * Applies the deliveries of the params the next trigger asks for, and parks
    * the rest. A loader no trigger asked for params keeps what it delivered for
    * others: a warm load parks what would replace it, unless it asks for no
-   * params — `loadNamespace()` off the loader's routes. What an activating load
-   * counts on stays parked until it settles. A loader with `cache: false` runs
-   * on every trigger that selects it, so nothing of it is parked. What fails
-   * to apply is fetched again.
+   * params — `loadNamespace()` off the loader's routes. A delivery of the
+   * params a loader shows for a later request is dropped. An `uncommitted`
+   * load replaces nothing a loader, a seed or a plain hand-off shows: what
+   * would is parked, as other params are, and a warm trigger still fills a
+   * loader that shows nothing from it. What a load counts on stays parked until it
+   * settles. A loader with
+   * `cache: false` runs on every trigger that selects it, so nothing of it is
+   * parked. What fails to apply is fetched again.
    */
-  #applyWanted(deliveries: Delivery[]): void {
-    const wanted = deliveries.filter(({ loader, signature }) => {
+  #applyWanted(deliveries: Delivery[], uncommitted = false): void {
+    const current = deliveries.filter((delivery) => {
+      if (!this.#overtaken(delivery)) return true;
+
+      logger.debug(`Discarding what the ${loaderName(delivery.loader)} loader delivered: a later request shows its params.`);
+
+      return false;
+    });
+
+    const fits = current.filter(({ loader, signature }) => {
       const wanted = this.#wantedOf(loader);
 
       if (typeof wanted === 'string') return wanted === signature;
@@ -2302,7 +2398,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       return !previous || previous.signature === signature || signature === '';
     });
 
-    const parked = deliveries.filter((delivery) => !wanted.includes(delivery)
+    const wanted = uncommitted ? this.#unshown(fits) : fits;
+
+    const parked = current.filter((delivery) => !wanted.includes(delivery)
+      && !(uncommitted && this.#shows(delivery.loader, delivery))
       && delivery.loader.cache !== false
       && !this.#claimed(delivery.loader));
 
@@ -2327,6 +2426,26 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       throw error;
     }
+  }
+
+  /**
+   * The `deliveries` that replace nothing shown: of a loader that delivered
+   * nothing yet, into a namespace no seed or plain hand-off names, as
+   * `namespacesIn` reads their top-level keys.
+   */
+  #unshown(deliveries: Delivery[]): Delivery[] {
+    const fresh = deliveries.filter(({ loader }) => !this.#deliveries.has(loader));
+    const seeded = new Map<Config.Locale, Set<string>>();
+
+    return fresh.filter(({ loader: { locale, namespace } }) => {
+      const held = read<object>(this.#externalTranslations, locale);
+
+      if (!held || typeof namespace !== 'string') return true;
+
+      if (!seeded.has(locale)) seeded.set(locale, namespacesIn(held, fresh.filter(({ loader }) => loader.locale === locale).map(({ loader }) => loader)));
+
+      return !seeded.get(locale)?.has(namespace);
+    });
   }
 
   /** Takes the fetches `entry` waited on out of the table, once what they delivered is applied or parked. */
@@ -2401,7 +2520,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const { fetches, run } = this.#fetch(requests, route);
 
-    const entry: InflightLoad = { key, config: this.#config, promise, loaders: requests.map(({ loader }) => loader), fetches, severed: new Set(), calls, unparked };
+    const entry: InflightLoad = { key, config: this.#config, promise, loaders: requests.map(({ loader }) => loader), fetches, severed: new Set(), calls, unparked, uncommitted: false };
 
     // Registered before any loader is called, so one that invalidates or
     // destroys the instance before its first `await` severs its own load too.
@@ -2410,7 +2529,11 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     run();
 
-    const settled = Promise.all(fetches.map(({ outcome }) => outcome)).then(mergeFetched).then(({ deliveries, controlFlow }) => {
+    const settled = Promise.all(fetches.map(({ outcome }) => outcome)).then((fetched) => {
+      fetched.forEach(({ deliveries }, index) => this.#markAsked(deliveries, fetches[index].asked));
+
+      return mergeFetched(fetched);
+    }).then(({ deliveries, controlFlow }) => {
       // Released before the load settles: a trigger arriving in between must
       // not join a load whose activation step has already run — it finds the
       // data recorded and activates at once.
@@ -2454,7 +2577,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       let failure: { error: unknown } | undefined;
 
       try {
-        this.#applyWanted([...held, ...current]);
+        this.#applyWanted([...held, ...current], entry.uncommitted);
       } catch (error) {
         if (rejection) logError(loadFailure(locale, route), error);
         else failure = { error };

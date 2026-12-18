@@ -146,7 +146,10 @@ repositories:
   never evaluates `cache` expiry: it fills the tables and leaves their
   freshness to the activating triggers, which the `cache` docs promise.
   `preload()` is the request of a navigation that may never commit: it shows
-  nothing and lands its fetches as a warm load does, but it judges freshness
+  nothing — its own load (`uncommitted`, until a trigger joins it) fills only
+  a loader that delivered nothing yet, into a namespace no seed or plain
+  hand-off names (`#unshown`, by `namespacesIn`), and parks what would replace what is
+  shown, dropping a `cache: false` loader's, which its token still carries — but it judges freshness
   as a request — it evaluates expiry, ends a hand-off's pass (`#handedOff`)
   and runs a `cache: false` loader — and starts or joins exactly what a warm
   load would, except a load holding a `cache: false` fetch that already left
@@ -275,7 +278,9 @@ repositories:
   `loadNamespace()` off the loader's routes, replaces that). Parking stamps the
   window the loader is under — its locale's, or its own — so parked data lives
   within the `cache` window. The activating trigger that wants parked params CLAIMS them
-  for its load (`unparked`) and leaves them parked: no later park replaces a
+  for its load (`unparked`), as does a warm trigger of those params while the
+  loader has no delivery — it fills from the park as from a fetch of its own,
+  and never refreshes what a loader shows — and leaves them parked: no later park replaces a
   claimed delivery, and every other trigger still finds it there, so nothing
   fetches those params again. The load applies what is still parked through
   `#applyWanted` after any undo — a failed call leaves it parked. With nothing
@@ -285,7 +290,21 @@ repositories:
   then applies nothing of it; invalidation drops what is parked with the
   records and severs what a load claimed as it severs a loader the load runs,
   so an activating load fetches it again (`#resume`) and `destroy()` applies
-  none of it; nothing of a `cache: false` loader is parked. Per-locale expiry (`config.cache`, default
+  none of it; nothing of a `cache: false` loader is parked. Within the same
+  params the last request asked wins, whichever load lands last: an activating
+  trigger counts itself (`#asking`, `#reask`) on what the loads in flight from
+  its route fetch of those params — read off `#inflight`, since a
+  `cache: false` fetch leaves `#fetches` as it delivers, before its load
+  settles — and on what each loader it fetches nothing of
+  shows for them while a load of another route fetching them is in flight; a
+  fetch started since carries the count, and a claim or a token's answer
+  takes it as the call is made
+  (`Delivery.asked`); `#applyWanted` drops a delivery of the params a loader
+  shows for a later count. A warm load asked after a request ties with it and
+  replaces what it shows. An undo counts the request it puts back on the
+  loads in flight from its route alone, so what that request fetches
+  outranks what the undone calls fetched of the same params, and the rest of
+  an undone call's load lands as a warm load's does. Per-locale expiry (`config.cache`, default
   `Infinity` — never expires) and `invalidate(locale?, namespace?)` drop that
   bookkeeping so the NEXT load trigger refetches; a namespace invalidation
   leaves `#loadedAt` alone, so no table outlives the window. A loader whose

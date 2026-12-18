@@ -1976,6 +1976,27 @@ describe('/kit', () => {
         expect(runs.slice(before)).toEqual(['cs:common:/item/2', 'cs:live:/item/2']);
       });
 
+      it('shows nothing a hover fetched for what the page shows until its click', async () => {
+        let fetched = 0;
+        const { wiring } = navigation([
+          { locale: 'cs', namespace: 'common', routes: items, loader: ({ params }: any) => Promise.resolve({ greeting: `item ${params.id}` }) },
+          { locale: 'cs', namespace: 'live', cache: false, loader: () => Promise.resolve({ value: `live ${fetched += 1}` }) },
+        ]);
+        const data = cell<object>(await wiring.load(universalEvent('/item/1', page('/item/1'))));
+        const i18n = await opened(wiring, data, 'item 1');
+        const shown = i18n.t('live.value');
+        const hovered = await wiring.load(universalEvent('/item/2', page('/item/2')));
+
+        expect(text()).toBe('item 1');
+        expect(i18n.t('live.value')).toBe(shown);
+
+        commit(data, hovered);
+        expect(text()).toBe('item 2');
+        expect(i18n.t('live.value')).toBe(`live ${fetched}`);
+        expect(i18n.t('live.value')).not.toBe(shown);
+        expect(i18n.loading).toBe(false);
+      });
+
       it('shows the clicked link when a sibling hover lands while its load is slow', async () => {
         const held: Record<string, () => void> = {};
         const { wiring, runs } = navigation([{

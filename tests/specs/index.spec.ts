@@ -2378,7 +2378,7 @@ describe('i18n instance', () => {
       expect(instance.translations.en).toEqual({ 'item.id': '2' });
       expect(loader).toHaveBeenCalledTimes(2);
     });
-    it('shows what lands last for params two routes ask of a loader, whichever route asked last', async () => {
+    it('shows what the request asked last asks of a loader, whichever load lands last', async () => {
       const item = held();
       const instance = new i18n({
         parser: valueParser,
@@ -2397,13 +2397,168 @@ describe('i18n instance', () => {
       await current;
       expect(instance.t('item.at')).toBe('/alt/2');
 
-      // The superseded load asked for the same params, so its delivery lands
-      // over the later one; the locale and the route stay the later request's.
       item.calls[1].resolve({ at: '/item/2' });
       await left;
       expect(instance.snapshot({ records: true }).route).toBe('/alt/2');
       expect(instance.locale).toBe('en');
+      expect(instance.t('item.at')).toBe('/alt/2');
+    });
+    it('shows what the request asked last fetched of a loader with `cache: false` and no params, a seed laid over it included', async () => {
+      const live = held();
+      const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', cache: false, loader: live.loader }] });
+      const opened = instance.loadTranslations('en', '/');
+
+      live.calls[0].resolve({ at: '/' });
+      await opened;
+
+      const left = instance.setRoute('/a');
+      const current = instance.setRoute('/b');
+
+      live.calls[2].resolve({ at: '/b' });
+      await current;
+      instance.addTranslations({ en: { live: { seeded: 'yes' } } });
+
+      live.calls[1].resolve({ at: '/a' });
+      await left;
+      expect(instance.snapshot({ records: true }).route).toBe('/b');
+      expect(instance.t('live.at')).toBe('/b');
+      expect(instance.t('live.seeded')).toBe('yes');
+    });
+    it('shows what a load of the route asked last delivers when that request joined it, whichever load lands last', async () => {
+      const item = held();
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [{ namespace: 'item', locale: 'en', routes: [/^\/(?:item|alt)\/(?<id>\d+)$/], loader: item.loader }],
+      });
+      const opened = instance.loadTranslations('en', '/item/1');
+
+      item.calls[0].resolve({ at: '/item/1' });
+      await opened;
+
+      const left = instance.setRoute('/item/2');
+      const superseded = instance.setRoute('/alt/2');
+      const back = instance.setRoute('/item/2');
+
+      item.calls[1].resolve({ at: '/item/2' });
+      await back;
+      item.calls[2].resolve({ at: '/alt/2' });
+      await Promise.all([left, superseded]);
+
+      expect(item.loader).toHaveBeenCalledTimes(3);
+      expect(instance.snapshot({ records: true }).route).toBe('/item/2');
       expect(instance.t('item.at')).toBe('/item/2');
+    });
+    it('shows what a load of the route asked last fetched of a loader with `cache: false` before that request joined it', async () => {
+      const live = held();
+      const slow = held();
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [
+          { namespace: 'live', locale: 'en', cache: false, loader: live.loader },
+          { namespace: 'slow', locale: 'en', routes: ['/a'], loader: slow.loader },
+        ],
+      });
+      const opened = instance.loadTranslations('en', '/');
+
+      live.calls[0].resolve({ at: '/' });
+      await opened;
+
+      const first = instance.setRoute('/a');
+
+      live.calls[1].resolve({ at: '/a' });
+
+      const away = instance.setRoute('/b');
+
+      live.calls[2].resolve({ at: '/b' });
+      await away;
+      expect(instance.t('live.at')).toBe('/b');
+
+      const back = instance.setRoute('/a');
+
+      slow.calls[0].resolve({ ok: 'yes' });
+      await Promise.all([first, back]);
+
+      expect(live.loader).toHaveBeenCalledTimes(3);
+      expect(instance.snapshot({ records: true }).route).toBe('/a');
+      expect(instance.t('slow.ok')).toBe('yes');
+      expect(instance.t('live.at')).toBe('/a');
+    });
+    it('keeps what the request asked last shows of a loader, fetching nothing, over a load an earlier request left', async () => {
+      const item = held();
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        loaders: [{ namespace: 'item', locale: 'en', routes: [/^\/(?:item|alt)\/(?<id>\d+)$/], loader: item.loader }],
+      });
+      const opened = instance.loadTranslations('en', '/item/1');
+
+      item.calls[0].resolve({ at: '/item/1' });
+      await opened;
+
+      const left = instance.setRoute('/item/2');
+      const preloading = instance.preload('en', '/alt/2');
+
+      item.calls[2].resolve({ at: '/alt/2' });
+
+      const preloaded = await preloading;
+
+      expect(instance.t('item.at')).toBe('/item/1');
+
+      await instance.setRoute('/alt/2', { preloaded });
+      expect(instance.t('item.at')).toBe('/alt/2');
+
+      item.calls[1].resolve({ at: '/item/2' });
+      await left;
+
+      expect(item.loader).toHaveBeenCalledTimes(3);
+      expect(instance.t('item.at')).toBe('/alt/2');
+    });
+    it('lets a warm load asked after the request show what it fetched, and drops one asked before it that lands later', async () => {
+      const live = held();
+      const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', cache: false, loader: live.loader }] });
+      const opened = instance.loadTranslations('en', '/');
+
+      live.calls[0].resolve({ at: 'opened' });
+      await opened;
+
+      const earlier = instance.loadNamespace('live');
+      const current = instance.setRoute('/b');
+
+      live.calls[2].resolve({ at: 'current' });
+      await current;
+      live.calls[1].resolve({ at: 'earlier' });
+      await earlier;
+      expect(instance.t('live.at')).toBe('current');
+
+      const later = instance.loadNamespace('live');
+
+      live.calls[3].resolve({ at: 'later' });
+      await later;
+      expect(instance.t('live.at')).toBe('later');
+    });
+    it('shows what an earlier request fetched of a loader over what the loader showed, while the later request\'s own fetch of the same params fails soft', async () => {
+      const live = held();
+      const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', loader: live.loader }] });
+      const opened = instance.loadTranslations('en', '/');
+
+      live.calls[0].resolve({ at: 'old' });
+      await opened;
+      instance.invalidate();
+
+      const left = instance.setRoute('/a');
+      const current = instance.setRoute('/b');
+
+      live.calls[1].resolve({ at: 'new' });
+      await left;
+      expect(instance.t('live.at')).toBe('new');
+
+      live.calls[2].reject(new Error('down'));
+      await current;
+
+      expect(instance.snapshot({ records: true })).toMatchObject({ route: '/b', records: [{ id: '["en","live"]' }] });
+      expect(instance.t('live.at')).toBe('new');
     });
     it('applies what a load for a route left delivers while it replaces nothing', async () => {
       const resolvers: Record<string, () => void> = {};
@@ -5574,6 +5729,160 @@ describe('i18n loaders that throw', () => {
     expect(instance.t('live.at')).toBe('3');
   });
 
+  it.each(['after', 'before'])('shows what the request an undo puts back fetched of a loader the undone call asked for the same params, when it lands %s the undo', async (order) => {
+    const live = held();
+    const thrown = new Redirect(307, '/login');
+    const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', loader: live.loader }] });
+    const opened = instance.loadTranslations('en', '/');
+
+    live.calls[0].resolve({ at: 'old' });
+    await opened;
+    instance.invalidate();
+
+    const restored = instance.setRoute('/a');
+    const undone = instance.setRoute('/b');
+    const outcome = restored.then(() => 'resolves', () => 'rejects');
+
+    if (order === 'before') {
+      live.calls[1].resolve({ at: 'new' });
+      await macrotask();
+    }
+
+    live.calls[2].reject(thrown);
+    await expect(undone).rejects.toBe(thrown);
+
+    if (order === 'after') live.calls[1].resolve({ at: 'new' });
+
+    expect(await outcome).toBe('resolves');
+    expect(instance.snapshot({ records: true })).toMatchObject({ route: '/a', records: [{ id: '["en","live"]' }] });
+    expect(instance.loading).toBe(false);
+    expect(instance.t('live.at')).toBe('new');
+  });
+
+  it('shows what the request an undo puts back fetches of a loader with `cache: false`, over what the undone call\'s load delivered of it', async () => {
+    const live = held();
+    const guard = held();
+    const thrown = new Redirect(307, '/login');
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'live', locale: 'en', cache: false, loader: live.loader },
+        { namespace: 'guarded', locale: 'en', routes: ['/b'], loader: guard.loader },
+      ],
+    });
+    const opened = instance.loadTranslations('en', '/');
+
+    live.calls[0].resolve({ at: '/' });
+    await opened;
+
+    const restored = instance.setRoute('/a');
+    const undone = instance.setRoute('/b');
+
+    live.calls[2].resolve({ at: '/b' });
+    guard.calls[0].reject(thrown);
+    await expect(undone).rejects.toBe(thrown);
+
+    live.calls[1].resolve({ at: '/a' });
+    await restored;
+
+    expect(instance.snapshot({ records: true }).route).toBe('/a');
+    expect(instance.t('live.at')).toBe('/a');
+  });
+
+  it('shows what the request an undo puts back fetches of a loader with `cache: false`, when the undone call\'s load of it threw', async () => {
+    const live = held();
+    const thrown = new Redirect(307, '/login');
+    const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', cache: false, loader: live.loader }] });
+    const opened = instance.loadTranslations('en', '/');
+
+    live.calls[0].resolve({ at: '/' });
+    await opened;
+
+    const restored = instance.setRoute('/a');
+    const undone = instance.setRoute('/b');
+
+    live.calls[2].reject(thrown);
+    await expect(undone).rejects.toBe(thrown);
+
+    live.calls[1].resolve({ at: '/a' });
+    await restored;
+
+    expect(instance.snapshot({ records: true }).route).toBe('/a');
+    expect(instance.t('live.at')).toBe('/a');
+  });
+
+  it('shows what the request an undo puts back fetched of a loader with `cache: false` before the undo, while its load is still in flight', async () => {
+    const live = held();
+    const slow = held();
+    const guard = held();
+    const thrown = new Redirect(307, '/login');
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'live', locale: 'en', cache: false, loader: live.loader },
+        { namespace: 'slow', locale: 'en', routes: ['/a'], loader: slow.loader },
+        { namespace: 'guarded', locale: 'en', routes: ['/b'], loader: guard.loader },
+      ],
+    });
+    const opened = instance.loadTranslations('en', '/');
+
+    live.calls[0].resolve({ at: '/' });
+    await opened;
+
+    const restored = instance.setRoute('/a');
+
+    live.calls[1].resolve({ at: '/a' });
+    await macrotask();
+
+    const undone = instance.setRoute('/b');
+
+    live.calls[2].resolve({ at: '/b' });
+    guard.calls[0].reject(thrown);
+    await expect(undone).rejects.toBe(thrown);
+
+    slow.calls[0].resolve({ ok: 'yes' });
+    await restored;
+
+    expect(live.loader).toHaveBeenCalledTimes(3);
+    expect(instance.snapshot({ records: true }).route).toBe('/a');
+    expect(instance.t('live.at')).toBe('/a');
+  });
+
+  it('shows what the undone call\'s load delivered of a loader with `cache: false` once the load of the request the undo puts back has settled', async () => {
+    const live = held();
+    const guard = held();
+    const thrown = new Redirect(307, '/login');
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'live', locale: 'en', cache: false, loader: live.loader },
+        { namespace: 'guarded', locale: 'en', routes: ['/b'], loader: guard.loader },
+      ],
+    });
+    const opened = instance.loadTranslations('en', '/');
+
+    live.calls[0].resolve({ at: '/' });
+    await opened;
+
+    const restored = instance.setRoute('/a');
+    const undone = instance.setRoute('/b');
+
+    live.calls[2].resolve({ at: '/b' });
+    live.calls[1].resolve({ at: '/a' });
+    await restored;
+
+    guard.calls[0].reject(thrown);
+    await expect(undone).rejects.toBe(thrown);
+    await macrotask();
+
+    expect(live.loader).toHaveBeenCalledTimes(3);
+    expect(instance.snapshot({ records: true }).route).toBe('/a');
+    expect(instance.t('live.at')).toBe('/b');
+  });
+
   it.each([
     ['fails soft', new Error('flaky')],
     ['throws control flow', new Redirect(307, '/login')],
@@ -6379,24 +6688,19 @@ describe('i18n loaders that throw', () => {
     it('keeps parked what it did not apply when a sibling\'s data fails', async () => {
       const en = item('en');
       const sibling = held();
-      const instance = new i18n(config(en, { namespace: 'sibling', locale: 'en', routes: [/^\/item\/\d+$/], cache: false, loader: sibling.loader }));
+      const instance = new i18n(config(en, { namespace: 'sibling', locale: 'en', routes: [/^\/item\/2$/], cache: false, loader: sibling.loader }));
 
-      const opened = instance.loadTranslations('en', '/item/1');
-
-      sibling.calls[0].resolve({ text: 'fine' });
-      await opened;
+      await instance.loadTranslations('en', '/item/1');
 
       const route = instance.setRoute('/item/2');
-      const later = instance.setRoute('/item/3');
 
-      sibling.calls[2].resolve({ text: 'fine' });
-      await later;
-      sibling.calls[1].resolve({ text: 'bad' });
+      await instance.setRoute('/item/3');
+      sibling.calls[0].resolve({ text: 'bad' });
       await expect(route).rejects.toBe(failure);
 
       const again = instance.setRoute('/item/2');
 
-      sibling.calls[3].resolve({ text: 'fine' });
+      sibling.calls[1].resolve({ text: 'fine' });
       await again;
 
       expect(en.loader.mock.calls.filter(([{ params }]) => params.id === '2')).toHaveLength(1);
@@ -9649,24 +9953,258 @@ describe('i18n preload', () => {
     expect(instance.t('item.title')).toBe('item 3');
   });
 
-  it('refreshes what a loader that runs again shows, and nothing else, when a preload nobody commits lands', async () => {
+  it('shows nothing a preload nobody commits fetched for what a page shows, and the call its token is handed to shows it at once', async () => {
     const source = { version: 1 };
-    const instance = new i18n({
-      parser: valueParser,
-      log,
-      loaders: [{ namespace: 'live', locale: 'en', cache: false, loader: async () => ({ title: `v${source.version}` }) }],
-    });
+    const loader = vi.fn(async () => ({ title: `v${source.version}` }));
+    const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', cache: false, loader }] });
 
     await instance.loadTranslations('en', '/');
     expect(instance.t('live.title')).toBe('v1');
 
     source.version = 2;
-    await instance.preload('en', '/other');
+
+    const preloaded = await instance.preload('en', '/other');
 
     expect(instance.locale).toBe('en');
     expect(instance.snapshot({ records: true }).route).toBe('/');
     expect(instance.loading).toBe(false);
+    expect(instance.t('live.title')).toBe('v1');
+
+    const call = instance.loadTranslations('en', '/other', { preloaded });
+
+    expect(instance.loading).toBe(false);
     expect(instance.t('live.title')).toBe('v2');
+
+    await call;
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('parks what a preload fetched for what a page shows under `cache: 0`, and shows it once a call claims it, fetching nothing again', async () => {
+    const source = { version: 1 };
+    const loader = vi.fn(async () => ({ title: `v${source.version}` }));
+    const instance = new i18n({ parser: valueParser, log, loaders: [{ namespace: 'common', locale: 'en', cache: 0, loader }] });
+
+    await instance.loadTranslations('en', '/');
+    source.version = 2;
+
+    const preloaded = await instance.preload('en', '/other');
+
+    expect(instance.t('common.title')).toBe('v1');
+
+    // A warm load leaves the freshness of what a loader shows to a call.
+    await instance.loadNamespace('common');
+    expect(instance.t('common.title')).toBe('v1');
+
+    const call = instance.setRoute('/other', { preloaded });
+
+    expect(instance.loading).toBe(false);
+    expect(instance.t('common.title')).toBe('v2');
+
+    await call;
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps what the clicked link shows over a preload of the same params through another route that lands after the click', async () => {
+    const item = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [{ namespace: 'item', locale: 'en', routes: [/^\/(?:item|alt)\/(?<id>\d+)$/], loader: item.loader }],
+    });
+    const opened = instance.loadTranslations('en', '/item/1');
+
+    item.calls[0].resolve({ at: '/item/1' });
+    await opened;
+
+    const clicked = instance.preload('en', '/item/2');
+    const sibling = instance.preload('en', '/alt/2');
+
+    item.calls[1].resolve({ at: '/item/2' });
+    await instance.setRoute('/item/2', { preloaded: await clicked });
+    expect(instance.t('item.at')).toBe('/item/2');
+
+    item.calls[2].resolve({ at: '/alt/2' });
+    await sibling;
+    expect(instance.t('item.at')).toBe('/item/2');
+  });
+
+  it('still fills what a namespace nothing shows yet needs', async () => {
+    const runs: Runs = {};
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [...setup(runs), { namespace: 'other', locale: 'en', routes: [/^\/other$/], loader: async () => ({ title: 'other' }) }],
+    });
+
+    await instance.loadTranslations('en', '/i/1');
+    await instance.preload('en', '/other');
+
+    expect(instance.translations.en['other.title']).toBe('other');
+    expect(instance.t('live.title')).toBe('live 1 v1');
+  });
+
+  it('keeps what a call shows from its token of a loader with `cache: false` over a fetch an earlier request left, which lands after it', async () => {
+    const live = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [{ namespace: 'live', locale: 'en', cache: false, routes: ['/a', '/b'], loader: live.loader }],
+    });
+
+    await instance.loadTranslations('en', '/');
+
+    const preloading = instance.preload('en', '/a');
+    const left = instance.setRoute('/b');
+
+    live.calls[0].resolve({ at: '/a' });
+
+    await instance.setRoute('/a', { preloaded: await preloading });
+    expect(instance.t('live.at')).toBe('/a');
+
+    live.calls[1].resolve({ at: '/b' });
+    await left;
+
+    expect(live.loader).toHaveBeenCalledTimes(2);
+    expect(instance.snapshot({ records: true }).route).toBe('/a');
+    expect(instance.t('live.at')).toBe('/a');
+  });
+
+  it('shows nothing a preload nobody commits fetched of a loader with `cache: false` for what a plain hand-off shows, until the call its token is handed to', async () => {
+    const source = { version: 1 };
+    const loader = vi.fn(async () => ({ title: `v${source.version}` }));
+    const config = { parser: valueParser, log, loaders: [{ namespace: 'live', locale: 'en', cache: false as const, loader }] };
+    const server = new i18n(config);
+
+    await server.loadTranslations('en', '/');
+
+    const client = new i18n(config);
+
+    client.hydrate({ translations: server.snapshot() });
+    await client.loadTranslations('en', '/');
+    expect(client.t('live.title')).toBe('v1');
+
+    source.version = 2;
+
+    const preloaded = await client.preload('en', '/other');
+
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(client.snapshot({ records: true }).route).toBe('/');
+    expect(client.t('live.title')).toBe('v1');
+
+    const call = client.setRoute('/other', { preloaded });
+
+    expect(client.loading).toBe(false);
+    expect(client.t('live.title')).toBe('v2');
+
+    await call;
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows nothing a preload nobody commits fetched for a namespace a seed shows, and a call without its token shows it, fetching nothing again', async () => {
+    const loader = vi.fn(async () => ({ title: 'loaded' }));
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      translations: { en: { page: { title: 'seeded', kept: 'yes' } } },
+      loaders: [{ namespace: 'page', locale: 'en', routes: ['/other'], loader }],
+    });
+
+    await instance.loadTranslations('en', '/');
+    await instance.preload('en', '/other');
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(instance.t('page.title')).toBe('seeded');
+
+    const call = instance.setRoute('/other');
+
+    expect(instance.loading).toBe(false);
+    expect(instance.t('page.title')).toBe('loaded');
+    expect(instance.t('page.kept')).toBe('yes');
+
+    await call;
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills a namespace a seed shows from what a preload nobody commits fetched, once a warm load asks for it, fetching nothing again', async () => {
+    const seeded = (warm: (instance: InstanceType<typeof i18n>) => Promise<void>) => async () => {
+      const loader = vi.fn(async () => ({ title: 'loaded', body: 'body' }));
+      const instance = new i18n({
+        parser: valueParser,
+        log,
+        translations: { en: { modal: { title: 'seeded', kept: 'yes' } } },
+        loaders: [{ namespace: 'modal', locale: 'en', routes: ['/other'], loader }],
+      });
+
+      await instance.loadTranslations('en', '/');
+      await instance.preload('en', '/other');
+      expect(instance.t('modal.body')).toBe('modal.body');
+
+      await warm(instance);
+
+      return { title: instance.t('modal.title'), body: instance.t('modal.body'), kept: instance.t('modal.kept'), route: instance.snapshot({ records: true }).route, calls: loader.mock.calls.length };
+    };
+    const filled = { title: 'loaded', body: 'body', kept: 'yes', route: '/', calls: 1 };
+
+    expect(await seeded((instance) => instance.loadNamespace('modal'))()).toEqual(filled);
+    expect(await seeded((instance) => instance.loadTranslations('en', '/other', { activate: false }))()).toEqual(filled);
+  });
+
+  it('fills a namespace from what a preload nobody commits fetched once a warm load asks for it, where a hand-off left data no record names', async () => {
+    const loader = vi.fn(async () => ({ title: 'loaded', body: 'body' }));
+    const config = {
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'modal', locale: 'en', routes: ['/other'], loader },
+        { namespace: 'common', locale: 'en', loader: async () => ({ hi: 'hi' }) },
+      ],
+    };
+    const server = new i18n({ ...config, translations: { en: { modal: { title: 'seeded' } } } });
+
+    await server.loadTranslations('en', '/');
+
+    const client = new i18n(config);
+
+    client.hydrate(server.snapshot({ records: true }));
+    await client.loadTranslations('en', '/');
+    await client.preload('en', '/other');
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(client.t('modal.title')).toBe('seeded');
+    expect(client.t('modal.body')).toBe('modal.body');
+
+    await client.loadNamespace('modal');
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(client.t('modal.body')).toBe('body');
+  });
+
+  it('fills a namespace from what a preload nobody commits fetched once a warm load that still fetches a sibling settles', async () => {
+    const loader = vi.fn(async () => ({ title: 'loaded', body: 'body' }));
+    const sibling = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      translations: { en: { modal: { title: 'seeded' } } },
+      loaders: [
+        { namespace: 'modal', locale: 'en', routes: ['/other'], loader },
+        { namespace: 'modal', locale: 'en', routes: ['/never'], loader: sibling.loader },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/');
+    await instance.preload('en', '/other');
+
+    const warm = instance.loadNamespace('modal');
+    const joined = instance.loadNamespace('modal');
+
+    sibling.calls[0].resolve({ more: 'more' });
+    await Promise.all([warm, joined]);
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(sibling.loader).toHaveBeenCalledTimes(1);
+    expect(instance.t('modal.body')).toBe('body');
+    expect(instance.t('modal.more')).toBe('more');
   });
 
   it('shows the params of its own preload when an earlier preload of other params lands after it', async () => {
