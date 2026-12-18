@@ -2026,6 +2026,41 @@ describe('i18n instance', () => {
       expect(await reload(50)).toBe(await reload(1));
     });
 
+    it('finds the fetch a load shares without walking the fetches in flight', async () => {
+      // The fetches in flight the lookups of one load walk, entry by entry.
+      const walked = async (inflight: number) => {
+        const gate = held();
+        const input = Array.from({ length: 20 }, (_, index) => ({
+          locale: 'en',
+          namespace: `n${index}`,
+          loader: ({ route }: Loader.Props) => (route?.startsWith('/held') ? gate.loader() : Promise.resolve({ key: 'v' })),
+        }));
+        const instance = new i18n({ parser, log, loaders: input });
+        const warm = Array.from({ length: inflight }, (_, index) => instance.loadTranslations('en', `/held/${index}`, { activate: false }));
+
+        expect(gate.calls).toHaveLength(20 * inflight);
+
+        const find = vi.spyOn(Array.prototype, 'find');
+        let lists: unknown[];
+
+        try {
+          await instance.loadTranslations('en', '/');
+        } finally {
+          lists = [...find.mock.contexts];
+          find.mockRestore();
+        }
+
+        expect(Object.keys(instance.translations.en)).toHaveLength(20);
+
+        gate.calls.forEach(({ resolve }) => { resolve({ key: 'held' }); });
+        await Promise.all(warm);
+
+        return lists.flatMap((list) => (Array.isArray(list) ? list : [])).filter((entry) => entry && typeof entry === 'object' && 'request' in entry && 'outcome' in entry).length;
+      };
+
+      expect(await walked(20)).toBe(await walked(0));
+    });
+
     it('enters no table set a navigation replaces into a weak collection', async () => {
       const instance = new i18n({
         parser,
@@ -3828,6 +3863,30 @@ describe('i18n fetches shared per loader', () => {
     await Promise.all([first, namespace]);
 
     expect(calls).toEqual(['common', 'editor']);
+    expect(instance.translations.en).toEqual({ 'common.ok': 'yes', 'editor.title': 'Editor' });
+  });
+
+  it('keeps the fetch that took a severed one\'s place shared once the severed one settles', async () => {
+    const { calls, common, editor, instance } = setup();
+
+    const first = instance.loadTranslations('en', '/edit');
+
+    instance.invalidate('en', 'editor');
+
+    const namespace = instance.loadNamespace('editor', 'en');
+
+    editor.calls[0].reject(new Error('unavailable'));
+    await macrotask();
+
+    const warm = instance.loadTranslations('en', '/edit', { activate: false });
+
+    expect(calls).toEqual(['common', 'editor', 'editor']);
+
+    editor.calls[1].resolve({ title: 'Editor' });
+    common.calls[0].resolve({ ok: 'yes' });
+    await Promise.all([first, namespace, warm]);
+
+    expect(calls).toEqual(['common', 'editor', 'editor']);
     expect(instance.translations.en).toEqual({ 'common.ok': 'yes', 'editor.title': 'Editor' });
   });
 
@@ -9693,6 +9752,49 @@ describe('i18n preload', () => {
     live.calls[2].resolve({ title: 'live 2 b' });
     await vi.waitFor(() => expect(instance.t('live.title')).toBe('live 2 b'));
     expect(instance.loading).toBe(false);
+  });
+
+  it('refreshes the answer of a fetch in flight it shared with a load it could not join', async () => {
+    const live = held();
+    const common = held();
+    const instance = new i18n({
+      parser: valueParser,
+      log: quiet,
+      loaders: [
+        { namespace: 'common', locale: 'en', loader: common.loader },
+        { namespace: 'live', locale: 'en', routes: items, cache: false as const, loader: live.loader },
+      ],
+    });
+    const opened = instance.loadTranslations('en', '/i/1');
+
+    common.calls[0].resolve({ greeting: 'Hello' });
+    live.calls[0].resolve({ title: 'live 1' });
+    await opened;
+
+    // A warm load of the route, which lacks the namespace the preload has to fetch.
+    const warm = instance.loadTranslations('en', '/i/2', { activate: false });
+
+    instance.invalidate('en', 'common');
+
+    const preloading = instance.preload('en', '/i/2');
+
+    expect(common.loader).toHaveBeenCalledTimes(2);
+    expect(live.loader).toHaveBeenCalledTimes(2);
+    live.calls[1].resolve({ title: 'live 2 a' });
+    common.calls[1].resolve({ greeting: 'Hello again' });
+    await warm;
+
+    const preloaded = await preloading;
+
+    void instance.setRoute('/i/2', { preloaded });
+    expect(instance.loading).toBe(false);
+    expect(instance.t('live.title')).toBe('live 2 a');
+    expect(instance.t('common.greeting')).toBe('Hello again');
+    expect(live.loader).toHaveBeenCalledTimes(3);
+
+    live.calls[2].resolve({ title: 'live 2 b' });
+    await vi.waitFor(() => expect(instance.t('live.title')).toBe('live 2 b'));
+    expect(common.loader).toHaveBeenCalledTimes(2);
   });
 
   it('shows a shared answer with the rest the call loads, then fetches it again', async () => {
