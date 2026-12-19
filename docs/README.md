@@ -2225,8 +2225,10 @@ same params and route is already in flight, which it shares. Like
 [`{ activate: false }`](#loadtranslationslocale-route-options), it shows
 nothing: it writes neither the requested locale nor the route, does not count
 towards [`loading`](#loading), and replaces nothing that is shown: what it
-fetched of a loader that delivered nothing yet fills its namespace, unless a
-seed or a plain [hand-off](#hydrateenvelope) names it, and the rest is
+fetched of a loader that delivered nothing yet fills its namespace, unless
+anything shown names it or a namespace above it — a seed, a plain
+[hand-off](#hydrateenvelope) or another loader, in its locale or, for the
+active locale and its fallbacks, in any of them — and the rest is
 kept aside for the call its token is handed to — a `cache: false` loader's on
 the token alone — as is data for other [route params](#route-params).
 
@@ -2772,11 +2774,16 @@ trigger waiting on it fetches again before it activates.
 navigation after the first, a hover's included — activates nothing: it writes
 neither the locale nor the route and does not count towards
 [`loading`](#loading). What it fetched of a loader that delivered nothing yet
-fills its namespace, unless a seed
+fills its namespace, unless anything shown names that namespace, by the
+first segment of one of its keys, as a plain hand-off names the namespaces it
+marks loaded, or names a namespace above it (`a` above `a.b`): a seed
 ([`config.translations`](#translations),
-[`addTranslations()`](#addtranslationstranslations)) or a plain
-[hand-off](#hydrateenvelope) names that namespace, by the first segment of
-one of its keys, as a plain hand-off names the namespaces it marks loaded.
+[`addTranslations()`](#addtranslationstranslations)), a plain
+[hand-off](#hydrateenvelope) or another loader of the namespace, such as one
+without `routes` beside one the preloaded route selects. For the active
+locale and its [fallback locales](#fallbacklocale), what any of them shows
+counts, as `t()` reads through them; another locale's table is filled
+unless that locale shows the namespace itself.
 What would replace
 what a loader, a seed or a hand-off shows, data for other route params
 included, is kept aside for the call its token is handed to, which shows it at
@@ -2805,6 +2812,9 @@ whichever of the two landed last, and is dropped when it lands after it, as a
 - `i18n preload` › `still fills what a namespace nothing shows yet needs`
 - `i18n preload` › ``shows nothing a preload nobody commits fetched of a loader with `cache: false` for what a plain hand-off shows, until the call its token is handed to``
 - `i18n preload` › `shows nothing a preload nobody commits fetched for a namespace a seed shows, and a call without its token shows it, fetching nothing again`
+- `i18n preload` › `shows nothing a preload nobody commits fetched for a namespace another loader shows, and the call its token is handed to shows it at once`
+- `i18n preload` › `shows nothing a preload nobody commits fetched for a namespace a shown namespace holds, and the call its token is handed to shows it at once`
+- `i18n preload` › `shows nothing a preload nobody commits fetched for a namespace the active locale shows through its fallback, and still fills one of a locale that is not shown`
 - `i18n preload` › `fills a namespace a seed shows from what a preload nobody commits fetched, once a warm load asks for it, fetching nothing again`
 - `i18n preload` › `fills a namespace from what a preload nobody commits fetched once a warm load asks for it, where a hand-off left data no record names`
 - `i18n preload` › `fills a namespace from what a preload nobody commits fetched once a warm load that still fetches a sibling settles`

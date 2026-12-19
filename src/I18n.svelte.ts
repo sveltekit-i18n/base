@@ -2430,22 +2430,46 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /**
    * The `deliveries` that replace nothing shown: of a loader that delivered
-   * nothing yet, into a namespace no seed or plain hand-off names, as
-   * `namespacesIn` reads their top-level keys.
+   * nothing yet, into a namespace nothing shown names — no seed, plain
+   * hand-off or other loader's delivery — as `namespacesIn` reads the
+   * top-level keys of `rawTranslations`, nor a namespace one of whose leading
+   * segments is such a key, since that key may hold it. Of the active locale
+   * and the locales a key missing there is read in, what any of them shows
+   * counts for each, as `t` reads through them; of any other locale, its own.
    */
   #unshown(deliveries: Delivery[]): Delivery[] {
     const fresh = deliveries.filter(({ loader }) => !this.#deliveries.has(loader));
-    const seeded = new Map<Config.Locale, Set<string>>();
+    const active = this.#locale === undefined ? [] : [this.#locale, ...this.#fallbacks(this.#locale)];
+    const tablesOf = (locale: Config.Locale) => (active.includes(locale) ? active : [locale]);
+    const shown = new Map<Config.Locale, Set<string>>();
 
-    return fresh.filter(({ loader: { locale, namespace } }) => {
-      const held = read<object>(this.#externalTranslations, locale);
+    const shownIn = (locale: Config.Locale) => {
+      let found = shown.get(locale);
 
-      if (!held || typeof namespace !== 'string') return true;
+      if (!found) {
+        const loaders = fresh.filter(({ loader }) => loader.locale === locale).map(({ loader }) => loader);
 
-      if (!seeded.has(locale)) seeded.set(locale, namespacesIn(held, fresh.filter(({ loader }) => loader.locale === locale).map(({ loader }) => loader)));
+        found = new Set(tablesOf(locale).flatMap((held) => [...namespacesIn(read<object>(this.#rawTranslations, held), loaders)]));
+        shown.set(locale, found);
+      }
 
-      return !seeded.get(locale)?.has(namespace);
+      return found;
+    };
+
+    const heldAbove = (locale: Config.Locale, namespace: string) => tablesOf(locale).some((held) => {
+      const table = read<object>(this.#rawTranslations, held);
+
+      if (!table) return false;
+
+      for (let dot = namespace.indexOf('.'); dot !== -1; dot = namespace.indexOf('.', dot + 1)) {
+        if (hasOwn(table, namespace.slice(0, dot))) return true;
+      }
+
+      return false;
     });
+
+    return fresh.filter(({ loader: { locale, namespace } }) => typeof namespace !== 'string'
+      || (!shownIn(locale).has(namespace) && !heldAbove(locale, namespace)));
   }
 
   /** Takes the fetches `entry` waited on out of the table, once what they delivered is applied or parked. */

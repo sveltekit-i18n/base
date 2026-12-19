@@ -147,8 +147,10 @@ repositories:
   freshness to the activating triggers, which the `cache` docs promise.
   `preload()` is the request of a navigation that may never commit: it shows
   nothing — its own load (`uncommitted`, until a trigger joins it) fills only
-  a loader that delivered nothing yet, into a namespace no seed or plain
-  hand-off names (`#unshown`, by `namespacesIn`), and parks what would replace what is
+  a loader that delivered nothing yet, into a namespace nothing shown names,
+  nor a namespace above it — no seed, plain hand-off or other loader's
+  delivery, in the active locale and its fallbacks for any of them (`#unshown`,
+  by `namespacesIn` over `rawTranslations`), and parks what would replace what is
   shown, dropping a `cache: false` loader's, which its token still carries — but it judges freshness
   as a request — it evaluates expiry, ends a hand-off's pass (`#handedOff`)
   and runs a `cache: false` loader — and starts or joins exactly what a warm

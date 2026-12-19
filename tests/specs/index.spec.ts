@@ -10125,6 +10125,124 @@ describe('i18n preload', () => {
     expect(loader).toHaveBeenCalledTimes(1);
   });
 
+  it('shows nothing a preload nobody commits fetched for a namespace another loader shows, and the call its token is handed to shows it at once', async () => {
+    const scoped = vi.fn(async () => ({ title: 'scoped', list: ['x'] }));
+    const instance = new i18n({
+      parser: valueParser,
+      log,
+      loaders: [
+        { namespace: 'common', locale: 'en', loader: async () => ({ title: 'shared', list: ['a', 'b', 'c'] }) },
+        { namespace: 'common', locale: 'en', routes: ['/b'], loader: scoped },
+      ],
+    });
+
+    await instance.loadTranslations('en', '/a');
+    const shown = instance.translations.en;
+    const token = await instance.preload('en', '/b');
+
+    expect(instance.t('common.title')).toBe('shared');
+    expect(instance.translations.en).toBe(shown);
+
+    const call = instance.setRoute('/b', { preloaded: token });
+
+    expect(instance.loading).toBe(false);
+    expect(instance.t('common.title')).toBe('scoped');
+    expect(instance.t('common.list.1')).toBe('common.list.1');
+
+    await call;
+    expect(scoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows nothing a preload nobody commits fetched for a namespace a shown namespace holds, and the call its token is handed to shows it at once', async () => {
+    const scoped = vi.fn(async () => ({ title: 'scoped' }));
+    const instance = new i18n({ parser: valueParser, log, loaders: [
+      { namespace: 'a', locale: 'en', loader: async () => ({ b: { title: 'shared' } }) },
+      { namespace: 'a.b', locale: 'en', routes: ['/b'], loader: scoped },
+    ] });
+
+    await instance.loadTranslations('en', '/a');
+
+    const token = await instance.preload('en', '/b');
+
+    expect(instance.t('a.b.title')).toBe('shared');
+
+    const call = instance.setRoute('/b', { preloaded: token });
+
+    expect(instance.t('a.b.title')).toBe('scoped');
+    await call;
+    expect(scoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows nothing a preload nobody commits fetched for a namespace the active locale shows through its fallback, and still fills one of a locale that is not shown', async () => {
+    const scoped = vi.fn(async () => ({ title: 'cs' }));
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: [
+      { namespace: 'common', locale: 'en', loader: async () => ({ title: 'en' }) },
+      { namespace: 'common', locale: 'cs', routes: ['/b'], loader: scoped },
+      { namespace: 'common', locale: 'de', loader: async () => ({ title: 'de' }) },
+    ] });
+
+    await instance.loadTranslations('cs', '/a');
+    expect(instance.t('common.title')).toBe('en');
+
+    const token = await instance.preload('cs', '/b');
+
+    expect(instance.t('common.title')).toBe('en');
+    expect(instance.rawTranslations.cs).toBeUndefined();
+
+    await instance.preload('de', '/a');
+    expect(instance.rawTranslations.de).toEqual({ common: { title: 'de' } });
+
+    const call = instance.setRoute('/b', { preloaded: token });
+
+    expect(instance.t('common.title')).toBe('cs');
+    await call;
+    expect(scoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows nothing a preload nobody commits fetched of a fallback locale for a namespace the active locale shows', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: [
+      { namespace: 'common', locale: 'cs', loader: async () => ({ title: 'cs' }) },
+      { namespace: 'common', locale: 'en', routes: ['/b'], loader: async () => ({ title: 'en', extra: 'en' }) },
+    ] });
+
+    await instance.loadTranslations('cs', '/a');
+    await instance.preload('cs', '/b');
+
+    expect(instance.t('common.extra')).toBe('common.extra');
+    expect(instance.rawTranslations.en).toBeUndefined();
+  });
+
+  it('shows nothing a preload nobody commits fetched for a namespace a fallback locale of the active one holds above it', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', loaders: [
+      { namespace: 'a', locale: 'en', loader: async () => ({ b: { title: 'en' } }) },
+      { namespace: 'a.b', locale: 'cs', routes: ['/b'], loader: async () => ({ title: 'cs' }) },
+    ] });
+
+    await instance.loadTranslations('cs', '/a');
+    expect(instance.t('a.b.title')).toBe('en');
+
+    await instance.preload('cs', '/b');
+
+    expect(instance.t('a.b.title')).toBe('en');
+  });
+
+  it('keeps aside what a preload nobody commits fetched for a namespace a locale that is not active shows itself', async () => {
+    const instance = new i18n({ parser: valueParser, log, loaders: [
+      { namespace: 'common', locale: 'en', loader: async () => ({ title: 'en' }) },
+      { namespace: 'common', locale: 'de', loader: async () => ({ title: 'de' }) },
+      { namespace: 'common', locale: 'de', routes: ['/b'], loader: async () => ({ title: 'de scoped' }) },
+    ] });
+
+    await instance.loadTranslations('en', '/a');
+    await instance.loadTranslations('de', '/a', { activate: false });
+
+    const table = instance.rawTranslations.de;
+
+    await instance.preload('de', '/b');
+
+    expect(instance.rawTranslations.de).toBe(table);
+  });
+
   it('fills a namespace a seed shows from what a preload nobody commits fetched, once a warm load asks for it, fetching nothing again', async () => {
     const seeded = (warm: (instance: InstanceType<typeof i18n>) => Promise<void>) => async () => {
       const loader = vi.fn(async () => ({ title: 'loaded', body: 'body' }));
