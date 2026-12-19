@@ -4206,7 +4206,10 @@ matchLoaders(config, 'cs', '/articles/first');
 // [{ loader: { locale: 'cs', namespace: 'article', id, ... }, params: { slug: 'first' } }, ...]
 ```
 
-It reads the config as an instance built from it does on its first load:
+It reads the config as an instance built from it does on its first load,
+but for the config's [`cache`](#cache): a loader that states no `cache` is
+returned without one even where `cache: false` makes the instance run it as a
+`cache: false` loader.
 
 - `locale` goes through [`sanitizeLocales`](#sanitizelocales), and one the
   config does not serve selects what [`defaultLocale`](#defaultlocale) or, in
@@ -4893,7 +4896,8 @@ as a wrapper such as `sveltekit-i18n` makes on every call) and an instance
 built from it per request report it once. With [`defineI18n()`](#sveltekit),
 which reports the config it is given, that is once per process on the server
 and at most once per page load in the browser, where a page hydrated from a
-server `load` reports nothing. It behaves as it did. To silence it, state
+server `load` reports nothing unless `options.pathnames` is stated: its first
+reading of a URL reports the config then. It behaves as it did. To silence it, state
 [`defaultLocale`](#defaultlocale) instead, as the
 [3.4 upgrade notes](#deprecated) describe.
 
@@ -4927,6 +4931,56 @@ locale's table, when the merge replaced a value by one that does not hold a
 plain value at every place where the old one held one, as that section
 defines; any other merge calls it as 3.5 did, so what it returned for the
 old value stays unless what it returns for the new one overwrites it.
+
+**A [`preload()`](#preloadlocale-route) nobody commits shows nothing.** In
+3.5, what a preload fetched for a namespace the page already showed replaced
+it at once — a `cache: false` loader's data, a window that had expired,
+another loader of the namespace that the preloaded route selects, or a
+loader of a namespace a shown one holds or of a namespace shown through a
+fallback locale — so a hover could change the page. In 3.6 that data is kept aside for the call the
+preload's token is handed to, as
+[An abandoned navigation](#an-abandoned-navigation) describes; code that
+relied on a preload to refresh what is shown calls an activating trigger
+instead. A warm load also shows what the preload kept aside for a loader
+that delivered nothing yet, and runs a `cache: false` loader again, but it
+evaluates no window, so it refreshes no other loader.
+
+**Within the same route params, the last request wins.** In 3.5, two requests
+that asked a loader for the same params through different routes showed
+whichever delivery landed last. In 3.6 the delivery of the request asked last
+wins, and an earlier one that lands after it is dropped, as
+[Late responses](#late-responses-from-superseded-requests) describes.
+
+**Translations that contain themselves throw a `TypeError`.** Data in which
+an object holds itself, directly or deeper down, throws
+`TypeError: Cannot walk translations that contain themselves.` where 3.5
+overflowed the call stack with a `RangeError`: under
+[`'full'`](#full-default) and [`'preserveArrays'`](#preservearrays) whenever it
+is added, and under any other `preprocess` once it merges over data the locale
+already holds. A tree of any depth without such a cycle no longer overflows
+it. Where the data comes from a loader, the
+load fails as any data that cannot be applied does.
+
+### New
+
+- A number as a loader's [`cache`](#cache-optional): a freshness window of
+  that loader's own, apart from the locale's [`cache`](#cache). `cache: 0` is
+  such a window, stale at every activating trigger, not `false`.
+- `false` as the config's [`cache`](#cache): every loader that states no
+  `cache` of its own runs as a `cache: false` loader.
+- [Guarantees](#guarantees), what a locale switch, a navigation and a
+  preload promise per scenario, each backed by a test.
+- [Translating in a fixed locale](#translating-in-a-fixed-locale), a recipe
+  for `l()` with a warm load, for text in a locale other than the active one.
+
+### Companion releases
+
+- [`sveltekit-i18n`](https://github.com/sveltekit-i18n/lib) 3.7 runs on base
+  3.6.
+- [`@sveltekit-i18n/sv`](https://github.com/sveltekit-i18n/sv) 1.3 also offers
+  the Slate, Portable Text, ProseMirror and Contentful extensions.
+- [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access)
+  3.0.3 documents a scoped node (`i18n.t.auth`).
 
 ---
 
