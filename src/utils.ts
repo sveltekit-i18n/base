@@ -697,7 +697,9 @@ const withIds = (loaders: Array<Omit<Loader.Resolved, 'id'>>): Loader.Resolved[]
 // request from one, and a wrapper (sveltekit-i18n) hands the core a copy of it
 // on every call, so the deprecated `initLocale` is reported once per config,
 // told by what it loads: its `loaders` list, its `translations` without one,
-// and the config object itself without either. Each survives a spread.
+// and the config object itself without either. The first two survive a
+// spread; a config with neither loads nothing, so a copy of it per call is
+// reported per copy.
 const reportedInitLocales = new WeakSet<object>();
 
 /** Reports at `warn` that `config` states the deprecated `initLocale`, once per config. */
