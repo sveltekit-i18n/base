@@ -203,7 +203,9 @@ navigation a remote `query`'s `redirect()` waits on, is a load of its own.
 A loader that throws is reported and runs again on the next load trigger; the
 rest of the load lands without its data. One that returns nothing (`undefined`
 or `null`) has answered: it counts as loaded, with no keys, just as one
-returning `{}` does.
+returning `{}` does. A loader the app cannot render without states
+[`required: true`](#required-optional), and whatever it throws then rejects
+the load, as the control flow below does.
 
 The exception is SvelteKit's control flow — `redirect()`, and `error()` below
 500. It is told by the shape of what SvelteKit throws — an integer `status`
@@ -644,8 +646,112 @@ loader that states no `cache` of its own.
 
 Only a number or `false` is accepted; any other value is reported and ignored.
 
-**Loader descriptors are read once.** `locale`, `namespace`, `loader`, `routes`
-and `cache` are captured when the config is applied, so a property implemented as a getter
+##### `required` (optional)
+
+**Type:** `boolean`
+**Default:** `false`
+
+Set to `true` when the app cannot render without this loader's data: the
+strings of a checkout, a legal notice, the common namespace every page reads.
+A loader fails soft by default — what it throws is logged and the page renders
+with its keys missing. A `required` loader **rejects the load** instead,
+whatever it throws:
+
+```javascript
+const config = {
+  loaders: [
+    {
+      locale: 'en',
+      namespace: 'common',
+      required: true,
+      loader: async () => {
+        const response = await fetch(`${API_ORIGIN}/translations/en/common.json`);
+
+        if (!response.ok) throw new Error(`Translations answered ${response.status}`);
+
+        return response.json();
+      },
+    },
+    // Fails soft: the page renders without it.
+    { locale: 'en', namespace: 'banner', loader: async () => (await import('./en/banner.json')).default },
+  ],
+};
+```
+
+The rejection is the one a loader's `redirect()` or `error()` below 500
+causes, described under [`loader`](#loader-required), in every respect: it
+comes once the load's other loaders have settled, the locale does not advance,
+the call is undone, what the other loaders delivered is kept without
+activating anything, the load reports it once at the `error` level, and the
+loader runs again on the next load trigger that selects it, never by itself.
+It holds in every load that selects the loader:
+
+- **Every call that shares the load rejects**, a
+  [warm load](#loadtranslationslocale-route-options), a
+  [`loadNamespace()`](#loadnamespacenamespace-locale) and a
+  [`preload()`](#preloadlocale-route) included, none of which activates
+  anything either way. A call a later request replaced resolves, as with
+  control flow. What a loader an invalidation severed threw is discarded: an
+  activating call fetches that loader again and settles by the refetch,
+  rejecting if it fails again, while a warm load, a `loadNamespace()` or a
+  `preload()` resolves and leaves the loader to the next trigger.
+- **A fallback locale's loader counts.** The loaders of a
+  [`fallbackLocale`](#fallbacklocale) take part in the load of every locale
+  they are the fallback of, so a `required` one that fails rejects that load
+  too; the requested locale's own loaders come first when several fail.
+- **With [`cache: false`](#cache-optional)** it runs on every trigger that
+  selects it, so each of those rejects while it fails, and what it delivered
+  before stays shown. **With a `cache` window** — the config's or the
+  loader's own number — the same holds once the window elapsed: the
+  activating calls and the `preload()` that refresh it reject while it fails,
+  the call is undone, and what it delivered before stays shown.
+- **Returning nothing is an answer**, not a failure: only a throw (or a
+  rejected promise) fails a loader.
+
+What the call rejects with depends on what the loader threw:
+
+- **A `redirect()` or an `error()` below 500** rejects with the thrown value
+  itself, as it does for any loader, so SvelteKit still follows it.
+- **Anything else** — an `Error`, an `error()` of 500 or more, a string —
+  rejects with an `Error` whose `name` is `'RequiredLoaderError'`, whose
+  `locale` and `namespace` name the loader that failed, and whose
+  [`cause`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause)
+  is what the loader threw, unchanged. It is typed `Loader.RequiredError`.
+  Tell it by its `name`: it is no exported class, so that two copies of the
+  package in one app agree on it.
+
+```javascript
+try {
+  await i18n.setLocale('de');
+} catch (error) {
+  if (error?.name === 'RequiredLoaderError') {
+    // error.locale === 'de', error.namespace === 'common', error.cause is what the loader threw
+    showOffline();
+  } else {
+    throw error;
+  }
+}
+```
+
+Awaited in a SvelteKit `load` — the one [`defineI18n()`](#sveltekit) returns
+does — the error is no `redirect()` and no `error()`, so SvelteKit takes it
+for an [unexpected error](https://svelte.dev/docs/kit/errors#Unexpected-errors):
+it answers with a 500 and hands the error, `cause` included, to the
+`handleError` hook. The wiring's `load` runs in the root layout, above every
+`+error.svelte`, so a page render gets SvelteKit's fallback error page
+(`src/error.html`). On a client navigation, SvelteKit hands the error to
+the client's `handleError` and then loads the new URL as a full page, as it
+does for any error the root layout's load throws there (see
+[the loader](#loader-required)). To answer with another status, throw SvelteKit's own
+`error()` from the loader: one below 500 rejects the load as it is, for any
+loader.
+
+Only a boolean is accepted; any other value is reported and ignored. The field
+is no part of a loader's [`id`](#resolveloadersloaders-sanitizelocales), so
+stating it changes nothing in a [hand-off](#snapshotoptions).
+
+**Loader descriptors are read once.** `locale`, `namespace`, `loader`, `routes`,
+`cache` and `required` are captured when the config is applied, so a property implemented as a getter
 is not re-evaluated on later loads. A descriptor that throws while being read
 is reported through the [logger](#loglevel) and dropped — the remaining loaders
 keep working, and [`locales`](#locales) lists the ones that resolved.
@@ -1750,7 +1856,8 @@ const config = {
 
 - `'error'`: Critical failures (loader errors, parser errors), and a
   `redirect()` or an `error()` below 500 that
-  [rejects a load](#loader-required); control flow that is discarded is logged
+  [rejects a load](#loader-required), as does the failure of a
+  [`required`](#required-optional) loader; either, once discarded, is logged
   at `'debug'`
 - `'warn'`: Missing translations, locale issues
 - `'debug'`: All operations (loading, caching, lookups)
@@ -1798,7 +1905,9 @@ methods never print a trailing `undefined`. SvelteKit's `redirect()` and an
 `error()` below 500 that reject a load arrive at the `error` level as they
 were thrown — a `Redirect` or an `HttpError`, not an `Error`, with no stack —
 under a message that contains `Rejecting the load`; control flow that is
-[discarded](#loader-required) arrives at the `debug` level.
+[discarded](#loader-required) arrives at the `debug` level. The failure of a
+[`required`](#required-optional) loader arrives the same way, as the
+`RequiredLoaderError` the load rejects with.
 
 The shape matches the exported `Logger.T` type:
 
@@ -2194,7 +2303,8 @@ elapsed does not void it: the preload judged the window at its own request.
 
 **Errors:** a loader that throws is caught and logged individually, so one
 broken loader does not fail the batch; only SvelteKit's `redirect()` and an
-`error()` below 500 reject the load ([see `loader`](#loader-required)).
+`error()` below 500 reject the load ([see `loader`](#loader-required)), and
+whatever a loader that states [`required: true`](#required-optional) throws.
 Anything that throws afterwards — a custom `preprocess`, a malformed payload —
 **rejects the returned promise**, even when the call had nothing to fetch, and
 keeps none of what the load delivered, so the next trigger fetches it again — a
@@ -2245,7 +2355,8 @@ It resolves to `undefined` when the instance was destroyed or nothing serves
 the locale.
 
 A loader's `redirect()` or `error()` below 500 rejects it, as it would the
-navigation — unless it shares its load with an activating call, whose outcome
+navigation, and so does the failure of a
+[`required`](#required-optional) loader — unless it shares its load with an activating call, whose outcome
 it then gets, as a [warm load](#loadtranslationslocale-route-options) does; a
 result nobody awaits never becomes an unhandled rejection.
 
@@ -2710,14 +2821,16 @@ A request for a locale nothing serves is no request: it supersedes nothing.
 A loader that fails soft — throws anything but control flow — is logged, and
 the switch still activates with what the other loaders delivered. Should the
 last call fail on a loader's `redirect()` or `error()` below 500
-([see `loader`](#loader-required)), it is undone, and the request before it is
-loaded and shown.
+([see `loader`](#loader-required)), or on a
+[`required`](#required-optional) loader that threw, it is undone, and the
+request before it is loaded and shown.
 
 - `i18n loading concurrency` › `activates the most recently requested locale when loads resolve out of order`
 - `i18n loading concurrency` › `never shows a locale a later request superseded, and switches the locale and its tables together`
 - `i18n loading concurrency` › `concurrent identical load triggers share one in-flight load`
 - `i18n loading concurrency` › `does not let a request for a locale nothing serves supersede the one before it`
 - `i18n loading concurrency` › `switches to a locale one of whose loaders fails soft, showing the rest`
+- `i18n loaders that throw` › `a \`required\` loader` › `undoes the call it fails, and runs alone on the next trigger`
 - `i18n loaders that throw` › `activates what an earlier switch asked for once a later one is undone and a load of it settled, the %s settling first`
 
 ### Late responses from superseded requests
@@ -2835,8 +2948,11 @@ call rejects with, and resolves, as that call does, once a later request
 superseded the call and its control flow is discarded. A loader that failed soft in a
 preload is fetched again by the call its token is handed to, which shows it
 with the rest, in one go; should that fetch throw control flow, the call
-rejects and is undone, and what was shown before stays.
+rejects and is undone, and what was shown before stays. A
+[`required`](#required-optional) loader that throws anything else rejects the
+preload, and the call, the same way.
 
+- `i18n loaders that throw` › `a \`required\` loader` › `rejects the call that follows a preload it failed, and runs again on the next trigger`
 - `i18n preload` › `rejects with the control flow its loader threw, and one nobody awaits raises nothing`
 - `i18n preload` › `settles with an activating call whose load it shares, rejecting with its control flow`
 - `i18n preload` › `fetches at the call only what failed soft in its preload, and shows it all at once`
@@ -3672,7 +3788,9 @@ much: `data-sveltekit-preload-data="false"`.
   or a `cache: false` loader whose fetch `load` only shared, which started
   before the navigation was requested (the commit shows that one, then
   refreshes it behind). A `redirect()` or an `error()` thrown there is not
-  followed: SvelteKit follows control flow thrown in `load` only. The tab stays
+  followed: SvelteKit follows control flow thrown in `load` only, and the
+  failure of a [`required`](#required-optional) loader there reaches no
+  error page either. The tab stays
   on its locale, and the next navigation with the same answer switches again —
   one preloaded while that switch was under way included.
 
@@ -4180,6 +4298,10 @@ Every result has a single `locale` and a single `namespace`:
 
 A descriptor that cannot be read, or that names no locale or no namespace, is
 dropped and reported through the [logger](#loglevel).
+
+A [`cache`](#cache-optional) that is a number or `false` and a
+[`required`](#required-optional) that is `true` are carried over; any other
+value of either is left out.
 
 Each result also carries an `id`: a string base derives from the loader's
 locale, namespace and routes, used to name the loader outside the process that
@@ -4976,10 +5098,19 @@ const products: Matcher<[route: string]> = (route) => route.startsWith('/product
 
 ## Upgrading from 3.6
 
-A 3.6 config loads in 3.7 as it is, and nothing behaves differently.
+A 3.6 config loads in 3.7 as it is, and nothing behaves differently, but for
+a loader that already carried a `required` property: `true` now makes it
+required, and a value that is not a boolean is reported and ignored.
 
 ### New
 
+- [`required`](#required-optional) on a loader: whatever it throws rejects
+  the load: a `redirect()` or an `error()` below 500 as it is, as from any
+  loader, and anything else as an error naming the loader's locale and
+  namespace and carrying what it threw as its `cause`
+  (`Loader.RequiredError`). A loader that does not state it fails soft as
+  before. [`resolveLoaders()`](#resolveloadersloaders-sanitizelocales) carries
+  the field over.
 - [Message selector extraction](#message-selector-extraction): the optional
   build-time parser capability `Parser.ExtractSelectors`, which reports the
   selectors a message states, for a catalogue checker to find a branch a

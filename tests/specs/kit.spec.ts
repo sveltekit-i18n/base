@@ -3224,6 +3224,74 @@ describe('/kit', () => {
     });
   });
 
+  describe('a `required` loader that fails', () => {
+    const cause = new Error('offline');
+
+    const failing = (state: { offline: boolean }) => ({
+      loaders: [
+        { locale: ['en', 'cs'], namespace: 'common', loader: () => Promise.resolve({ greeting: 'Hello' }) },
+        {
+          locale: 'cs',
+          namespace: 'about',
+          routes: ['/about'],
+          required: true,
+          loader: async () => {
+            if (state.offline) throw cause;
+
+            return { title: 'O nás' };
+          },
+        },
+      ],
+    });
+
+    const failure = expect.objectContaining({ name: 'RequiredLoaderError', locale: 'cs', namespace: 'about', cause });
+
+    it.skipIf(BROWSER)('rejects the server load of a page render with its error, for SvelteKit to answer with a 500, and no data request', async () => {
+      const state = { offline: true };
+      const { load } = setup(failing(state));
+
+      const thrown: unknown = await load(serverEvent('/about')).then(() => undefined, (reason: unknown) => reason);
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown).toEqual(failure);
+      // No `status`: SvelteKit takes it for an unexpected error, which `handleError` receives.
+      expect(thrown).not.toHaveProperty('status');
+      await expect(load(serverEvent('/about', { isDataRequest: true }))).resolves.toEqual({ i18n: { locale: 'cs', route: '/about' } });
+      await expect(load(serverEvent('/'))).resolves.toMatchObject({ i18n: { locale: 'cs' } });
+
+      state.offline = false;
+      await expect(load(serverEvent('/about'))).resolves.toMatchObject({ i18n: { locale: 'cs', translations: { cs: { about: { title: 'O nás' } } } } });
+    });
+
+    it('rejects the universal load of the pass that builds the instance', async () => {
+      const { load } = setup(failing({ offline: true }));
+
+      await expect(load(universalEvent('/about', { i18n: { locale: 'cs', route: '/about' } }))).rejects.toEqual(failure);
+    });
+
+    it.runIf(effectsRun)('rejects the universal load of a later navigation, which leaves the instance\'s locale and route as they were, and loads at the next one', async () => {
+      const state = { offline: true };
+      const wiring = setup(failing(state));
+      const page = (path: string) => wire({ i18n: { locale: 'cs', route: path } });
+      const data = cell<object>(await wiring.load(universalEvent('/', page('/'))));
+      const component = mount(Layout, { target: document.body, props: { use: wiring.use, get: wiring.get, get data() { return data.current; }, probe: () => undefined } });
+      const { i18n } = data.current as { i18n: any };
+
+      flushSync();
+      await vi.waitFor(() => expect(i18n.locale).toBe('cs'));
+
+      await expect(wiring.load(universalEvent('/about', page('/about')))).rejects.toEqual(failure);
+      expect(i18n.locale).toBe('cs');
+      expect(i18n.snapshot({ records: true }).route).toBe('/');
+
+      state.offline = false;
+      data.current = await wiring.load(universalEvent('/about', page('/about')));
+      flushSync();
+      await vi.waitFor(() => expect(i18n.t('about.title')).toBe('O nás'));
+      void unmount(component);
+    });
+  });
+
   describe('translated pathnames', () => {
     const pathnames = {
       '/about': { cs: '/cs/o-nas' },

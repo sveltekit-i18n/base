@@ -391,7 +391,8 @@ export namespace Loader {
      * Function returning a `Promise` with translation data. You can use it to load files locally, fetch it from your API etc...
      * It must not await a load of the same instance for the route it was called with: that load can be the one waiting for it, which then never settles.
      *
-     * Whatever it throws is logged and the rest of the load lands without this loader's data – except SvelteKit's `redirect()` and `error()` below 500,
+     * Whatever it throws is logged and the rest of the load lands without this loader's data – unless the loader is `required`, whose every throw
+     * rejects the load as described below – except SvelteKit's `redirect()` and `error()` below 500,
      * told by their shape: an integer `status` from 300 to 308 with a string `location`, or from 400 to 499 with an object `body`, each an own property
      * of a value that is neither an `Error` of this realm nor tagged `'Error'` (a thrown `Response` fails soft).
      *
@@ -421,6 +422,28 @@ export namespace Loader {
     * A number is this loader's own freshness window in milliseconds, in place of `config.cache`, whatever that is – `false` included. It works as the config's does, for this loader alone: it opens with the loader's first data, and once it elapsed, the next activating load trigger or `preload()` of its locale – or of a locale it is a fallback of – runs the loader again. `Infinity` keeps the loader's data for good under a finite `config.cache`; `0` – or a negative number – refetches on every activating trigger, which is not `false` (see `config.cache`). Anything but a number or `false` is reported and ignored.
     */
     cache?: number | false;
+    /**
+    * Set to `true` when the app cannot render without this loader's data. Whatever the loader then throws rejects the load, as SvelteKit's control flow does above – the locale does not advance, the rejected call is undone, what the other loaders delivered is kept and the loader runs again on the next load trigger – in every load that selects it: a warm load's, a `preload()`'s and the load of a locale it is a fallback of included.
+    *
+    * A `redirect()` or an `error()` below 500 still rejects with the thrown value itself. Anything else rejects with a `Loader.RequiredError`, which names the loader's `locale` and `namespace` and carries what was thrown as its `cause`. A loader that returns nothing has answered, and fails nothing. Anything but a boolean is reported and ignored.
+    */
+    required?: boolean;
+  };
+
+  /**
+   * What a load rejects with when a `required` loader threw anything but
+   * SvelteKit's control flow: an `Error` whose `name` tells it apart – it is
+   * no class, so no `instanceof` – naming the loader that failed, with what
+   * it threw as its `cause`.
+   */
+  export type RequiredError = Error & {
+    name: 'RequiredLoaderError';
+    /** The sanitized locale the loader ran for. */
+    locale: Locale;
+    /** The namespace the loader ran for. */
+    namespace: Key;
+    /** What the loader threw, unchanged. */
+    cause: unknown;
   };
 
   /**

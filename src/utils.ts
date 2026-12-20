@@ -736,7 +736,7 @@ export const resolveLoaders = (
 
   input.forEach((descriptor) => {
     try {
-      const { namespace, key, locale, loader, routes, cache } = descriptor;
+      const { namespace, key, locale, loader, routes, cache, required } = descriptor;
 
       if (key !== undefined && !reportedDeprecations.has(descriptor)) {
         reportedDeprecations.add(descriptor);
@@ -749,6 +749,10 @@ export const resolveLoaders = (
         logger.error(`Ignoring the 'cache' of loader '${String(namespace ?? key)}': only a number or 'false' is accepted.`);
       }
 
+      if (required !== undefined && typeof required !== 'boolean') {
+        logger.error(`Ignoring the 'required' of loader '${String(namespace ?? key)}': only a boolean is accepted.`);
+      }
+
       const namespaces = unique(asList(namespace ?? key).filter((name) => name != null));
       const locales = unique(sanitize(...asList(locale).filter((name) => name != null)));
 
@@ -759,13 +763,17 @@ export const resolveLoaders = (
       }
 
       locales.forEach((pairLocale) => namespaces.forEach((pairNamespace) => {
-        resolved.push({
+        const pair = {
           namespace: pairNamespace,
           locale: pairLocale,
           loader,
           routes,
           ...(cached ? { cache } : {}),
-        });
+        };
+
+        // Only a loader that states it carries the field, so every other one
+        // is the object it was without it.
+        resolved.push(required === true ? { ...pair, required } : pair);
       }));
     } catch (error) {
       logError('Skipping a loader that cannot be read.', error);
@@ -1451,7 +1459,12 @@ export type LoadRequest = { loader: Loader.Resolved; params: Loader.Params; sign
  */
 export type Delivery = { loader: Loader.Resolved; signature: string; data: Translations.Input; asked: number };
 
-/** SvelteKit's control flow a loader threw instead of delivering: `redirect()`, and `error()` below 500. */
+/**
+ * What a loader threw that rejects its load instead of failing soft:
+ * SvelteKit's control flow (`redirect()`, and `error()` below 500), as
+ * thrown, and whatever else a `required` loader threw, as the `cause` of a
+ * `Loader.RequiredError`.
+ */
 export type ControlFlow = { loader: Loader.Resolved; signature: string; value: unknown };
 
 /** What a fetch returns: the deliveries, and the control flow thrown instead of one. */
@@ -1491,11 +1504,17 @@ const isControlFlow = (value: unknown): boolean => {
   }
 };
 
+/** The error a load rejects with for what a `required` loader threw, other than control flow. */
+const requiredError = (loader: Loader.Resolved, cause: unknown): Loader.RequiredError => Object.assign(
+  new Error(`[i18n]: The required ${loaderName(loader)} loader failed.`, { cause }),
+  { name: 'RequiredLoaderError' as const, locale: loader.locale, namespace: loader.namespace, cause },
+);
+
 // One loader's fetch. One that throws is logged and costs only its own data;
-// SvelteKit's control flow is returned for the load to report and reject with
-// once every loader of it has settled. Only a throw is retried: an empty
-// answer is an answer, and it still replaces what the loader delivered for
-// other params.
+// SvelteKit's control flow, and whatever a `required` loader throws, is
+// returned for the load to report and reject with once every loader of it has
+// settled. Only a throw is retried: an empty answer is an answer, and it still
+// replaces what the loader delivered for other params.
 export const fetchTranslation = async ({ loader: resolved, params, signature }: LoadRequest, route: string): Promise<Fetched> => {
   const { loader, locale, namespace } = resolved;
 
@@ -1505,6 +1524,7 @@ export const fetchTranslation = async ({ loader: resolved, params, signature }: 
     return { deliveries: [{ loader: resolved, signature, data: data || {}, asked: 0 }], controlFlow: [] };
   } catch (error) {
     if (isControlFlow(error)) return { deliveries: [], controlFlow: [{ loader: resolved, signature, value: error }] };
+    if (resolved.required) return { deliveries: [], controlFlow: [{ loader: resolved, signature, value: requiredError(resolved, error) }] };
 
     logError(`Failed to load translation. Verify your ${loaderName(resolved)} Loader.`, error);
 

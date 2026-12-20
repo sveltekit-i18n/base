@@ -6943,6 +6943,263 @@ describe('i18n loaders that throw', () => {
       expect(instance.locale).toBe('en');
     });
   });
+
+  describe('a `required` loader', () => {
+    const failing = (thrown: unknown, extra: { required?: boolean; locale?: string; routes?: string[] } = {}) => ({ ...throwing(thrown), required: true, ...extra });
+
+    const requiredFailure = (cause: unknown, locale = 'en', namespace = 'guarded') => expect.objectContaining({
+      name: 'RequiredLoaderError',
+      message: `[i18n]: The required '${locale}' > '${namespace}' loader failed.`,
+      locale,
+      namespace,
+      cause,
+    });
+
+    it('rejects the load with an error naming the loader, with what it threw as the cause, keeping what the other loaders delivered', async () => {
+      const cause = new Error('offline');
+      const instance = new i18n({ parser, loaders: [common, failing(cause)] });
+
+      const load = instance.loadTranslations('en', '/account');
+      const failure: unknown = await load.then(() => undefined, (reason: unknown) => reason);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toEqual(requiredFailure(cause));
+      expect((failure as Loader.RequiredError).cause).toBe(cause);
+      expect(instance.locale).toBeUndefined();
+      expect(instance.translations).toEqual({ en: { 'common.greeting': 'Hello' } });
+      expect(instance.loading).toBe(false);
+      expect(logs.captured.error).toEqual([{
+        message: '[i18n]: Rejecting the load of \'en\' locale and \'/account\' route with what the \'en\' > \'guarded\' loader threw.',
+        error: failure,
+      }]);
+    });
+
+    it.each([
+      ['a string', 'offline'],
+      ['nothing', undefined],
+      ['an `error()` of 500', new HttpError(500, { message: 'Internal Error' })],
+      ['a `Response`', { status: 404, statusText: 'Not Found' }],
+    ])('rejects the load when it throws %s', async (_, cause) => {
+      const instance = new i18n({ parser, loaders: [failing(cause)] });
+
+      await expect(instance.loadTranslations('en', '/')).rejects.toEqual(requiredFailure(cause));
+    });
+
+    it('rejects the load with its `redirect()` or `error()` below 500 as thrown', async () => {
+      const redirect = new Redirect(307, '/login');
+      const forbidden = new HttpError(403, { message: 'Forbidden' });
+
+      await expect(new i18n({ parser, loaders: [failing(redirect)] }).loadTranslations('en', '/')).rejects.toBe(redirect);
+      await expect(new i18n({ parser, loaders: [failing(forbidden)] }).loadTranslations('en', '/')).rejects.toBe(forbidden);
+    });
+
+    it('leaves a loader that states `false`, or nothing, failing soft beside it', async () => {
+      const cause = new Error('offline');
+      const instance = new i18n({
+        parser,
+        loaders: [common, failing(cause, { required: false }), { ...throwing(cause), namespace: 'plain' }],
+      });
+
+      await instance.loadTranslations('en', '/');
+
+      expect(instance.locale).toBe('en');
+      expect(reported(cause).map(({ message }) => message)).toEqual([
+        '[i18n]: Failed to load translation. Verify your \'en\' > \'guarded\' Loader.',
+        '[i18n]: Failed to load translation. Verify your \'en\' > \'plain\' Loader.',
+      ]);
+    });
+
+    it('takes an answer of nothing for an answer', async () => {
+      const instance = new i18n({ parser, loaders: [{ namespace: 'guarded', locale: 'en', required: true, loader: async () => undefined as any }] });
+
+      await instance.loadTranslations('en', '/');
+
+      expect(instance.locale).toBe('en');
+    });
+
+    it('undoes the call it fails, and runs alone on the next trigger', async () => {
+      let offline = true;
+      const cause = new Error('offline');
+      const greeting = vi.fn(commonOf('cs').loader);
+      const guarded = throwingWhen(() => offline, cause, () => ({ title: 'Účet' }));
+      const instance = new i18n({
+        parser,
+        loaders: [commonOf('en'), { ...commonOf('cs'), loader: greeting }, { namespace: 'guarded', locale: 'cs', required: true, loader: guarded }],
+      });
+
+      await instance.loadTranslations('en', '/');
+      await expect(instance.loadTranslations('cs', '/account')).rejects.toEqual(requiredFailure(cause, 'cs'));
+
+      expect(instance.locale).toBe('en');
+      expect(instance.snapshot({ records: true }).route).toBe('/');
+      expect(instance.translations.cs).toEqual({ 'common.a': 'cs' });
+
+      // A failure never runs again by itself.
+      await macrotask();
+      expect(guarded).toHaveBeenCalledTimes(1);
+
+      offline = false;
+      await instance.setLocale('cs');
+
+      expect(greeting).toHaveBeenCalledTimes(1);
+      expect(guarded).toHaveBeenCalledTimes(2);
+      expect(instance.locale).toBe('cs');
+      expect(instance.translations.cs).toEqual({ 'common.a': 'cs', 'guarded.title': 'Účet' });
+    });
+
+    it('rejects every trigger that joined the load with the same error, reported once', async () => {
+      const instance = new i18n({ parser, loaders: [failing(new Error('offline'))] });
+
+      const first = instance.loadTranslations('en', '/');
+      const joined = instance.setLocale('en');
+      const failure: unknown = await first.then(() => undefined, (reason: unknown) => reason);
+
+      await expect(joined).rejects.toBe(failure);
+      expect(reported(failure)).toHaveLength(1);
+    });
+
+    it('rejects the load of a locale it is a fallback of, after the requested locale\'s own', async () => {
+      const cause = new Error('offline');
+      const own = new Error('own');
+      const fallback = { namespace: 'guarded', locale: 'en', required: true, loader: async () => { throw cause; } };
+
+      const instance = new i18n({ parser, fallbackLocale: 'en', loaders: [commonOf('cs'), fallback] });
+
+      await expect(instance.loadTranslations('cs', '/')).rejects.toEqual(requiredFailure(cause));
+      expect(instance.locale).toBeUndefined();
+
+      const both = new i18n({ parser, fallbackLocale: 'en', loaders: [fallback, { ...fallback, locale: 'cs', loader: async () => { throw own; } }] });
+
+      await expect(both.loadTranslations('cs', '/')).rejects.toEqual(requiredFailure(own, 'cs'));
+    });
+
+    it('rejects a warm load, a `loadNamespace()` and a `preload()`, none of which moves the locale', async () => {
+      const cause = new Error('offline');
+      const instance = new i18n({ parser, loaders: [commonOf('en'), failing(cause, { locale: 'cs', routes: ['/account'] })] });
+
+      await instance.loadTranslations('en', '/');
+
+      await expect(instance.loadTranslations('cs', '/account', { activate: false })).rejects.toEqual(requiredFailure(cause, 'cs'));
+      await expect(instance.loadNamespace('guarded', 'cs')).rejects.toEqual(requiredFailure(cause, 'cs'));
+      await expect(instance.preload('cs', '/account')).rejects.toEqual(requiredFailure(cause, 'cs'));
+
+      expect(instance.locale).toBe('en');
+      expect(instance.snapshot({ records: true }).route).toBe('/');
+    });
+
+    it('rejects the call that follows a preload it failed, and runs again on the next trigger', async () => {
+      let offline = true;
+      const cause = new Error('offline');
+      const guarded = throwingWhen(() => offline, cause, () => ({ title: 'Account' }));
+      const instance = new i18n({ parser, loaders: [common, { namespace: 'guarded', locale: 'en', routes: ['/account'], required: true, loader: guarded }] });
+
+      await instance.loadTranslations('en', '/');
+      await expect(instance.preload('en', '/account')).rejects.toEqual(requiredFailure(cause));
+      await expect(instance.setRoute('/account')).rejects.toEqual(requiredFailure(cause));
+
+      offline = false;
+      await instance.setRoute('/account');
+
+      expect(guarded).toHaveBeenCalledTimes(3);
+      expect(instance.translations.en).toEqual({ 'common.greeting': 'Hello', 'guarded.title': 'Account' });
+    });
+
+    it('rejects every trigger while it fails under `cache: false`, and delivers on the one it answers', async () => {
+      let offline = false;
+      const cause = new Error('offline');
+      const guarded = throwingWhen(() => offline, cause, () => ({ title: 'Account' }));
+      const instance = new i18n({ parser, loaders: [common, { namespace: 'guarded', locale: 'en', cache: false, required: true, loader: guarded }] });
+
+      await instance.loadTranslations('en', '/');
+
+      offline = true;
+      await expect(instance.setRoute('/a')).rejects.toEqual(requiredFailure(cause));
+      await expect(instance.setRoute('/b')).rejects.toEqual(requiredFailure(cause));
+
+      // What it delivered before stays shown, and the route the calls replaced is back.
+      expect(instance.translations.en).toEqual({ 'common.greeting': 'Hello', 'guarded.title': 'Account' });
+      expect(instance.snapshot({ records: true }).route).toBe('/');
+
+      offline = false;
+      await instance.setRoute('/b');
+
+      expect(guarded).toHaveBeenCalledTimes(4);
+      expect(instance.snapshot({ records: true }).route).toBe('/b');
+    });
+
+    it('is `required` under `cache: false` of the config too', async () => {
+      const cause = new Error('offline');
+      const instance = new i18n({ parser, cache: false, loaders: [failing(cause)] });
+
+      await expect(instance.loadTranslations('en', '/')).rejects.toEqual(requiredFailure(cause));
+    });
+
+    it('discards what it threw once an invalidation severed it, and rejects with what its refetch throws', async () => {
+      const guarded = held();
+      const first = new Error('stale');
+      const second = new Error('offline');
+      const instance = new i18n({ parser, loaders: [common, { namespace: 'guarded', locale: 'en', required: true, loader: guarded.loader }] });
+
+      const load = instance.loadTranslations('en', '/');
+
+      instance.invalidate('en');
+      guarded.calls[0].reject(first);
+      await vi.waitFor(() => expect(guarded.calls).toHaveLength(2));
+      guarded.calls[1].reject(second);
+
+      await expect(load).rejects.toEqual(requiredFailure(second));
+      expect(instance.locale).toBeUndefined();
+      expect(logs.captured.error.map(({ error }) => (error as Loader.RequiredError).cause)).toEqual([second]);
+    });
+
+    it('activates once the refetch of a severed one delivers', async () => {
+      const guarded = held();
+      const instance = new i18n({ parser, loaders: [{ namespace: 'guarded', locale: 'en', required: true, loader: guarded.loader }] });
+
+      const load = instance.loadTranslations('en', '/');
+
+      instance.invalidate('en');
+      guarded.calls[0].reject(new Error('stale'));
+      await vi.waitFor(() => expect(guarded.calls).toHaveLength(2));
+      guarded.calls[1].resolve({ title: 'Account' });
+      await load;
+
+      expect(instance.locale).toBe('en');
+      expect(logs.captured.error).toEqual([]);
+    });
+
+    it('resolves a call a later locale replaced without the failure', async () => {
+      const guarded = held();
+      const instance = new i18n({ parser, loaders: [commonOf('cs'), { namespace: 'guarded', locale: 'en', required: true, loader: guarded.loader }] });
+
+      const replaced = instance.loadTranslations('en', '/');
+      const later = instance.loadTranslations('cs', '/');
+
+      guarded.calls[0].reject(new Error('offline'));
+
+      await expect(replaced).resolves.toBeUndefined();
+      await later;
+      expect(instance.locale).toBe('cs');
+    });
+
+    it('is held back by the hand-off of what it delivered, under the id it has without `required`', async () => {
+      const guarded = vi.fn(async () => ({ title: 'Account' }));
+      const config = { parser, loaders: [{ namespace: 'guarded', locale: 'en', required: true, loader: guarded }] };
+      const server = new i18n(config);
+
+      await server.loadTranslations('en', '/');
+
+      const envelope = server.snapshot({ records: true });
+      const client = new i18n(config);
+
+      client.hydrate(devalue.parse(devalue.stringify(envelope)) as Snapshot.Envelope);
+      await client.loadTranslations('en', '/');
+
+      expect(envelope.records).toEqual([{ id: resolveLoaders([{ namespace: 'guarded', locale: 'en', loader: guarded }])[0].id }]);
+      expect(guarded).toHaveBeenCalledTimes(1);
+      expect(client.locale).toBe('en');
+    });
+  });
 });
 
 describe('i18n warm loads', () => {
@@ -12510,6 +12767,20 @@ describe('translate', () => {
 });
 
 describe('type inference', () => {
+  it('types a loader\'s `required` as a boolean, and the error a load rejects with for one', () => {
+    expectTypeOf<Loader.LoaderModule['required']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Loader.Resolved['required']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Loader.RequiredError>().toExtend<Error>();
+    expectTypeOf<Loader.RequiredError['name']>().toEqualTypeOf<'RequiredLoaderError'>();
+    expectTypeOf<Loader.RequiredError['locale']>().toEqualTypeOf<string>();
+    expectTypeOf<Loader.RequiredError['namespace']>().toEqualTypeOf<string>();
+
+    // @ts-expect-error -- only a boolean
+    const loader: Loader.LoaderModule = { namespace: 'common', locale: 'en', loader: async () => ({}), required: 'yes' };
+
+    expect(loader).toBeDefined();
+  });
+
   it('types the snapshot by the form asked for', () => {
     const instance = new i18n({ parser, log });
 
@@ -13490,6 +13761,29 @@ describe('utils', () => {
     expect(resolved.map((entry) => Object.hasOwn(entry, 'cache'))).toEqual([true, true, true, true, false, false, false, false]);
     expect(captured.error.map(({ message }) => message)).toEqual(['nan', 'text', 'on'].map((name) => expect.stringContaining(`'${name}'`)));
   });
+  it('`resolveLoaders` keeps a `required` that is `true`, and reports and drops anything but a boolean', () => {
+    const { captured, restore } = captureLogs();
+    const loader = async () => ({});
+    let resolved: Loader.Resolved[];
+
+    try {
+      resolved = resolveLoaders([
+        { namespace: 'strict', locale: ['en', 'cs'], loader, required: true },
+        { namespace: 'soft', locale: 'en', loader, required: false },
+        { namespace: 'plain', locale: 'en', loader },
+        { namespace: 'text', locale: 'en', loader, required: 'true' as any },
+        { namespace: 'one', locale: 'en', loader, required: 1 as any },
+      ]);
+    } finally {
+      restore();
+    }
+
+    expect(resolved.map(({ required }) => required)).toEqual([true, true, undefined, undefined, undefined, undefined]);
+    expect(resolved.map((entry) => Object.hasOwn(entry, 'required'))).toEqual([true, true, false, false, false, false]);
+    expect(captured.error.map(({ message }) => message)).toEqual(['text', 'one'].map((name) => expect.stringContaining(`'required' of loader '${name}'`)));
+    expect(resolved[0].id).toBe(resolveLoaders([{ namespace: 'strict', locale: 'en', loader }])[0].id);
+  });
+
   it('`resolveLoaders` expands a descriptor into one loader per locale and namespace pair', () => {
     const loader = async () => ({});
     const routes = ['/'];

@@ -192,7 +192,16 @@ repositories:
   of a value that is neither an `Error` of this realm nor tagged `'Error'`), so
   nothing is imported from `@sveltejs/kit`; an
   `HttpError` of 500 or more (what a remote `query` throws on the client
-  whenever the server failed with an `Error`) fails soft. Once every loader of the load has
+  whenever the server failed with an `Error`) fails soft. A loader that states
+  `required: true` (kept by `resolveLoaders` only when it is `true`, and no
+  part of the loader's `id`) fails soft on nothing: `fetchTranslation` hands
+  whatever else it throws to the load as control flow whose value is a
+  `Loader.RequiredError` — a plain `Error` named `'RequiredLoaderError'`, told
+  by that name and never by a class, with the loader's `locale` and
+  `namespace` and the thrown value as its `cause` — so everything below that
+  holds for control flow holds for it, in a warm load, a `preload()` and the
+  load of a locale it is a fallback of alike, and nothing downstream tells
+  the two apart. Once every loader of the load has
   settled, control flow rejects the load with the thrown value — the requested
   locale's before its fallbacks', each in `loaders` order. The locale
   does not advance, and the ACTIVATING calls that share the load fail — as do
@@ -686,7 +695,7 @@ Minimum code that solves the problem. No speculative features or abstractions.
 Validate only at boundaries (consumer config, loader output) — internal
 contracts are contracts. That said, this library deliberately **fails soft** at
 its public edges (see §11): missing config/parser, a throwing loader
-(SvelteKit's control flow aside), or a prototype-named key must degrade
+(SvelteKit's control flow and a `required` loader aside), or a prototype-named key must degrade
 gracefully, not crash.
 
 ## 3. Surgical changes
@@ -1128,8 +1137,8 @@ not RCE/XSS.
   `routePrefix` leaves a pathname alone, below) is load-bearing: changing one
   is a blocking change — stop and ask.
 - **Fail soft at the edges.** A single throwing loader must not wipe a whole
-  batch — SvelteKit's control flow rejects the load but keeps what the other
-  loaders delivered (see "Loads are imperative" above); a missing
+  batch — SvelteKit's control flow, and a `required` loader that threw, reject
+  the load but keep what the other loaders delivered (see "Loads are imperative" above); a missing
   config/parser must not throw on `t()`/`l()`.
 - **`route` reaches `RegExp.test()` and is visitor-controlled** (`url.pathname`)
   — dev-supplied route regexes are a ReDoS surface. Don't add regex handling
