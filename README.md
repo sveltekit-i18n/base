@@ -34,7 +34,8 @@ Core i18n functionality for SvelteKit with support for custom message parsers. T
 
 ## Requirements
 
-Svelte 5 or newer, and one of Node 22+, Bun 1.2+ or Deno 2+. The package is
+Svelte 5 or newer (5.58.1 or newer under Svelte's experimental async mode),
+and one of Node 22+, Bun 1.2+ or Deno 2+. The package is
 ESM-only and imports no `node:` module, so every runtime that runs your
 SvelteKit build runs it. The [`/kit`](#sveltekit) subpath needs SvelteKit 2
 or 3; the SvelteKit behaviour the docs describe is checked against 2.70 and

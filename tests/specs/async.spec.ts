@@ -5,6 +5,7 @@
 import { flushSync, fork, mount, tick, unmount, untrack, type Component } from 'svelte';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import i18n from '../../src/index.js';
+import Destructured from '../components/Destructured.async.svelte';
 import Held from '../components/Held.async.svelte';
 import Pair from '../components/Pair.async.svelte';
 import Probe from '../components/Probe.async.svelte';
@@ -111,6 +112,26 @@ describe('`t` under Svelte\'s async batching', () => {
     expect(instance.t('greeting')).toBe(expected);
     // Never the batch's result without what it wrote.
     expect(states.filter(([result]) => result === 'results for b')).toEqual([['results for b', expected, 'de']]);
+  });
+
+  it('shows what a waiting batch wrote through a `t` and an `l` held from the script, once a switch made meanwhile went to its locale', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' }, de: { other: 'x' } });
+    const { wait, hold, release } = gate();
+    const query = cell('a');
+    const text = mounted(Destructured, { i18n: instance, wait, query });
+
+    await vi.waitFor(() => expect(text()).toEqual(['results for a', 'Hello', 'Hello']));
+
+    hold();
+    query.current = 'b';
+    instance.addTranslations({ de: { greeting: 'Hallo' } });
+    flushSync();
+    await instance.setLocale('de');
+    flushSync();
+    release();
+    await tick();
+
+    await vi.waitFor(() => expect(text()).toEqual(['results for b', 'Hallo', 'Hallo']));
   });
 
   it('resolves an awaited `t` within a waiting batch, so a gate held after the switch holds back neither its result nor its table', async () => {
@@ -403,5 +424,129 @@ describe('`t` under Svelte\'s async batching', () => {
 
     expect(instance.t('greeting')).toBe('Forked');
     await vi.waitFor(() => expect(text()).toEqual(['Forked', 'Forked']));
+  });
+
+  it('keeps the first table a fork wrote to a locale once it commits after another locale got its first', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
+    const read: string[] = [];
+    const stop = effect(() => { read.push(`${instance.l('de', 'greeting')} ${instance.l('fr', 'greeting')}`); });
+
+    onTestFinished(stop);
+
+    const committed = fork(() => { instance.addTranslations({ de: { greeting: 'Hallo' } }); });
+
+    instance.addTranslations({ fr: { greeting: 'Salut' } });
+    flushSync();
+    await committed.commit();
+    flushSync();
+
+    expect(Object.keys(instance.translations).sort()).toEqual(['de', 'en', 'fr']);
+    expect([...instance.locales].sort()).toEqual(['de', 'en', 'fr']);
+    expect(read.at(-1)).toBe('Hallo Salut');
+  });
+
+  it.each([
+    ['`l`', 'en', (instance: InstanceType<typeof i18n>) => instance.l],
+    ['`t` while no locale is active', undefined, (instance: InstanceType<typeof i18n>) => instance.t],
+  ])('refreshes the identity of %s once a fork that wrote a locale\'s table commits after a write to another locale', async (_, locale, held) => {
+    const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+
+    if (locale) await instance.setLocale(locale);
+
+    const read: unknown[] = [];
+    // Holds the reference alone: the tables are read where nothing tracks them.
+    const stop = effect(() => {
+      held(instance);
+      read.push(untrack(() => instance.translations.en.greeting));
+    });
+
+    onTestFinished(stop);
+
+    const committed = fork(() => { instance.addTranslations({ en: { greeting: 'Forked' } }); });
+
+    instance.addTranslations({ fr: { greeting: 'Salut' } });
+    flushSync();
+    await committed.commit();
+    flushSync();
+
+    expect(read).toEqual(['Hello', 'Hello', 'Forked']);
+  });
+
+  it('keeps the identity of both tables once a fork that wrote and read them is discarded', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
+    const { translations, rawTranslations, t } = instance;
+    const held: unknown[] = [];
+    const stop = effect(() => { held.push(instance.translations); });
+
+    onTestFinished(stop);
+
+    fork(() => {
+      instance.addTranslations({ en: { greeting: 'Forked' }, de: { greeting: 'Hallo' } });
+
+      expect(Object.keys(instance.translations)).toEqual(['en', 'de']);
+      expect(instance.t('greeting')).toBe('Forked');
+    }).discard();
+    flushSync();
+
+    expect(instance.translations).toBe(translations);
+    expect(instance.rawTranslations).toBe(rawTranslations);
+    expect(held).toEqual([translations]);
+    expect(instance.t).toBe(t);
+
+    instance.addTranslations({ fr: { greeting: 'Salut' } });
+
+    expect(instance.t).toBe(t);
+    expect(instance.translations).not.toBe(translations);
+  });
+
+  it('keeps what follows `t`, and translates from the shown tables, once a fork that wrote only a fallback\'s table is discarded', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', translations: { en: { greeting: 'Hello' }, de: { other: 'x' } } });
+
+    await instance.setRoute('/');
+    await instance.setLocale('de');
+
+    const { t } = instance;
+    const held: unknown[] = [];
+    const stop = effect(() => { held.push(instance.t); });
+
+    onTestFinished(stop);
+
+    fork(() => {
+      instance.addTranslations({ en: { greeting: 'Discarded' } });
+
+      expect(instance.t('greeting')).toBe('Discarded');
+    }).discard();
+    flushSync();
+
+    // The fork kept its `t` on the active locale's tables, which it shares:
+    // a read nothing follows gets a new `t`, the same from then on.
+    const read = instance.t;
+
+    flushSync();
+
+    expect(held).toEqual([t]);
+    expect(read).not.toBe(t);
+    expect(instance.t).toBe(read);
+    expect([t('greeting'), read('greeting')]).toEqual(['Hello', 'Hello']);
+
+    instance.addTranslations({ en: { greeting: 'Hi' } });
+    flushSync();
+
+    expect(held).toHaveLength(2);
+    expect(held.at(-1)).toBe(instance.t);
+    expect([t('greeting'), instance.t('greeting')]).toEqual(['Hi', 'Hi']);
+  });
+
+  it('lists the locales in the order their first tables landed, whatever a discarded fork wrote before', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
+
+    fork(() => { instance.addTranslations({ de: { greeting: 'Hallo' } }); }).discard();
+    flushSync();
+    instance.addTranslations({ fr: { greeting: 'Salut' } });
+    instance.addTranslations({ de: { greeting: 'Servus' } });
+
+    expect(Object.keys(instance.translations)).toEqual(['en', 'fr', 'de']);
+    expect(Object.keys(instance.rawTranslations)).toEqual(['en', 'fr', 'de']);
+    expect(instance.locales).toEqual(['en', 'fr', 'de']);
   });
 });

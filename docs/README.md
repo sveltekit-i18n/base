@@ -1990,9 +1990,12 @@ export const i18n = new I18n(config);
 Do not destructure value properties off the instance — a destructured value is
 a one-time snapshot. `t` and `l` are functions and stay reactive even when
 destructured, because their tracked reads happen at call time. Their identity
-is refreshed whenever the config, the translations or the locale change, so a
-component that only holds the reference — passing `t` to a child, say — is
-tracked as well. To use destructured value reads in a component, destructure
+is refreshed whenever what they read changes — for `t` the config, the locale
+and the tables of the active locale and its fallbacks, or every table while
+no locale is active; for `l` the config and every table, never the locale,
+which it is called with — so a component that only holds the reference —
+passing `t` to a child, say — is tracked as well. To use destructured value
+reads in a component, destructure
 through `$derived` — each binding then stays in sync with the instance:
 
 ```svelte
@@ -2004,6 +2007,24 @@ through `$derived` — each binding then stays in sync with the instance:
 
 {#if loading}Loading…{:else}{locale}{/if}
 ```
+
+Svelte's experimental async mode (`experimental.async`: an `await` in a
+component, `fork()`) is supported from Svelte 5.58.1. A write to
+one locale's tables and a write to another's are then independent: a `fork()`
+that wrote one keeps it when it commits after the other landed, and a write
+to a locale `t` does not read leaves `t`'s identity, and whatever awaits it,
+alone. Two writes to the same locale are ordered as Svelte orders them, the
+later one kept. After a `fork()` that commits once a later write landed, a
+read of `l` that nothing tracks, or of `t` while no locale is active, may hand
+back the function it handed back before, until a read assembles the tables —
+a tracked read of either, or any read of
+[`translations`](#translations--rawtranslations);
+whichever function it is translates from the current tables. So does `t`
+after a discarded `fork()` that wrote only a fallback's tables or called
+`loadConfig()`: what already follows `t` keeps the function it had, while a
+read of `t` that nothing tracks, and an effect created since, may get a new
+one, so two of them can hold different functions until a write `t` reads gives
+them the same one. Without async mode, every Svelte 5 is supported as before.
 
 ---
 
@@ -5156,6 +5177,31 @@ A 3.6 config loads in 3.7 as it is. What behaves differently:
   showed those its source held at the navigation. To run it in the browser
   again, state a [`cache`](#cache-optional) on it: a number of milliseconds, or
   `false`.
+- **Svelte's experimental async mode needs Svelte 5.58.1 or later.** An app
+  that sets `experimental.async` on Svelte 5.58.0 or earlier moves to 5.58.1
+  or later. From 5.58.1 on, when two batches write one signal, the later
+  write wins, whichever batch commits last; on an earlier Svelte a `fork()`
+  that commits after a later write lands its tables without refreshing what
+  follows `t`, so the page keeps showing the translations from before it
+  wrote (see
+  [Instance Properties and Methods](#instance-properties-and-methods)). The
+  peer range stays `svelte >=5`, and an app without async mode runs on every
+  Svelte 5 as before.
+- **A write to a locale `t` does not read leaves `t` alone.** With or without
+  async mode, an effect that only reads `t` re-runs when a table `t` reads
+  changes — the active locale's or a fallback's — and no longer after a write
+  to another locale: with `en`, `de` and `fr` loaded and `en` active,
+  `addTranslations({ fr: … })` re-ran it once in 3.6 and runs it no more.
+- **An assigned `t` stays.** `i18n.t = fn` defines an own property, which a
+  spread of the instance copies and a write to the tables leaves in place. In
+  3.6 the assignment overrode the accessor, so a spread did not copy it, and
+  in the browser the next write to a table `t` reads dropped it.
+- **`t` and `l` are declared as accessors.** They were accessors on the
+  instance's prototype in 3.6 already, so a spread of the instance
+  (`{ ...i18n }`) never copied them; the declarations now say so, and the
+  type of such a spread no longer has `t` or `l`. Read them off the instance
+  instead. `keyof`, `Pick`, `Omit` and mapped types over the instance type
+  them as before.
 
 ### New
 
