@@ -219,8 +219,8 @@ jobs:
         run: ${{ inputs.smoke }}
 
   # The TypeScript an app compiles the shipped declarations with, beside the
-  # lockfile's (6): 5.9, the last 5.x, which the docs promise declarations
-  # for, and 7, which SvelteKit 3 accepts from 7.1. The build runs on the
+  # lockfile's (6): 5.9, the last 5.x, which sveltekit-i18n's docs promise
+  # declarations for, and 7, which SvelteKit 3 accepts from 7.1. The build runs on the
   # lockfile's: TypeScript 7 ships no compiler API, so its command runs only
   # what calls the `tsc` binary.
   TypeScript:
