@@ -699,7 +699,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * that locale and route, which shows what it fetched (see
    * `loadTranslations()`), and to `undefined` once the instance was destroyed
    * or when nothing serves the locale. A loader's `redirect()` or `error()`
-   * below 500 rejects it, unless it shares its load with an activating call,
+   * below 500, and whatever a `required` loader throws, rejects it, unless it
+   * shares its load with an activating call,
    * whose outcome it then gets; one nobody awaits never becomes an unhandled
    * rejection.
    */
