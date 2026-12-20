@@ -1,7 +1,7 @@
 import { defineI18n } from '@sveltekit-i18n/base/kit';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterAll, expect, it } from 'vitest';
-import { builtinEnvironments } from 'vitest/environments';
+import { builtinEnvironments } from 'vitest/runtime';
 
 import { collect, timeAsync } from './collect.js';
 import { loaders, log, n, parser, table } from './data.js';
