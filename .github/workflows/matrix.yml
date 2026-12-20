@@ -19,8 +19,9 @@ name: Matrix
 #   on a push (`legs: linux` in `tests.yml`, `legs: platforms` in
 #   `platforms.yml`), so a job GitHub found no runner for leaves the `Tests`
 #   badge alone, while a release still runs them in its `tests` job.
-# - TypeScript: on Ubuntu, each TypeScript major the package names a command
-#   for, installed over the lockfile's after a build with the lockfile's own.
+# - TypeScript: on Ubuntu, each TypeScript the package names a command for
+#   (5.9, the last 5.x, and 7), installed over the lockfile's after a build
+#   with the lockfile's own.
 # - Lint.
 
 on:
@@ -50,8 +51,12 @@ on:
         description: 'The lint, which must not fix in place'
         type: string
         default: npx eslint .
+      typescript-5:
+        description: 'What runs on TypeScript 5.9, after a build; none skips the leg'
+        type: string
+        default: ''
       typescript-6:
-        description: 'What runs on TypeScript 6, after a build; none skips the leg'
+        description: 'Deprecated: runs on TypeScript 5.9, as `typescript-5` does, until every caller names that'
         type: string
         default: ''
       typescript-7:
@@ -213,20 +218,21 @@ jobs:
         if: inputs.smoke != ''
         run: ${{ inputs.smoke }}
 
-  # The TypeScript an app compiles the shipped declarations with: SvelteKit 3
-  # asks for ^6.0.0 || ^7.1.0, while the lockfile holds what the tools need.
-  # The build runs on the lockfile's: TypeScript 7 ships no compiler API, so
-  # its command runs only what calls the `tsc` binary.
+  # The TypeScript an app compiles the shipped declarations with, beside the
+  # lockfile's (6): 5.9, the last 5.x, which the docs promise declarations
+  # for, and 7, which SvelteKit 3 accepts from 7.1. The build runs on the
+  # lockfile's: TypeScript 7 ships no compiler API, so its command runs only
+  # what calls the `tsc` binary.
   TypeScript:
-    if: inputs.legs != 'platforms' && (inputs.typescript-6 != '' || inputs.typescript-7 != '')
+    if: inputs.legs != 'platforms' && (inputs.typescript-5 != '' || inputs.typescript-6 != '' || inputs.typescript-7 != '')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
-        typescript: ['6', '7']
+        typescript: ['5.9', '7']
         exclude:
-          - typescript: ${{ inputs.typescript-6 == '' && '6' || '' }}
+          - typescript: ${{ inputs.typescript-5 == '' && inputs.typescript-6 == '' && '5.9' || '' }}
           - typescript: ${{ inputs.typescript-7 == '' && '7' || '' }}
     defaults:
       run:
@@ -263,7 +269,7 @@ jobs:
         run: node -p "require('./node_modules/typescript/package.json').version"
 
       - name: Test
-        run: ${{ matrix.typescript == '6' && inputs.typescript-6 || inputs.typescript-7 }}
+        run: ${{ matrix.typescript == '5.9' && (inputs.typescript-5 || inputs.typescript-6) || inputs.typescript-7 }}
 
   Lint:
     if: inputs.legs != 'platforms'
