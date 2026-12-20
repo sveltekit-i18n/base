@@ -82,7 +82,7 @@
     "@sveltejs/package": "^2.5.8",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^26.6.12",
-    "devalue": "^5.9.4",
+    "devalue": "^6.0.4",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "eslint-plugin-import-x": "^4.20.4",
