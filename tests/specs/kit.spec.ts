@@ -99,7 +99,7 @@ describe('/kit', () => {
 
     expect(() => half.handle({} as any)).toThrow('run on the server only');
     expect(() => half.load({} as any)).toThrow('run on the server only');
-    expect(() => half.take({} as any)).toThrow('run on the server only');
+    expect(() => half.take({})).toThrow('run on the server only');
   });
 
   it('throws a named error from use() without the pass of load', () => {
