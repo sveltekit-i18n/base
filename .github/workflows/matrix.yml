@@ -55,10 +55,6 @@ on:
         description: 'What runs on TypeScript 5.9, after a build; none skips the leg'
         type: string
         default: ''
-      typescript-6:
-        description: 'Deprecated: runs on TypeScript 5.9, as `typescript-5` does, until every caller names that'
-        type: string
-        default: ''
       typescript-7:
         description: 'What runs on TypeScript 7 (no compiler API, only `tsc`), after a build; none skips the leg'
         type: string
@@ -224,7 +220,7 @@ jobs:
   # lockfile's: TypeScript 7 ships no compiler API, so its command runs only
   # what calls the `tsc` binary.
   TypeScript:
-    if: inputs.legs != 'platforms' && (inputs.typescript-5 != '' || inputs.typescript-6 != '' || inputs.typescript-7 != '')
+    if: inputs.legs != 'platforms' && (inputs.typescript-5 != '' || inputs.typescript-7 != '')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
@@ -232,7 +228,7 @@ jobs:
       matrix:
         typescript: ['5.9', '7']
         exclude:
-          - typescript: ${{ inputs.typescript-5 == '' && inputs.typescript-6 == '' && '5.9' || '' }}
+          - typescript: ${{ inputs.typescript-5 == '' && '5.9' || '' }}
           - typescript: ${{ inputs.typescript-7 == '' && '7' || '' }}
     defaults:
       run:
@@ -269,7 +265,7 @@ jobs:
         run: node -p "require('./node_modules/typescript/package.json').version"
 
       - name: Test
-        run: ${{ matrix.typescript == '5.9' && (inputs.typescript-5 || inputs.typescript-6) || inputs.typescript-7 }}
+        run: ${{ matrix.typescript == '5.9' && inputs.typescript-5 || inputs.typescript-7 }}
 
   Lint:
     if: inputs.legs != 'platforms'
