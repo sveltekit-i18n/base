@@ -48,6 +48,20 @@ it('t and l', async () => {
 
   expect(rejected.l('qqq_x', 'ns.key')).toBe('v');
   record('l, a hit in a locale Intl rejects', 'time', 'µs', micro(() => rejected.l('qqq_x', 'ns.key')));
+
+  // A call reads its own locales' tables, so the others it is held beside cost it nothing.
+  const wide = new I18n({ parser, log, fallbackLocale: 'l1', translations: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`l${index}`, { ns: { key: 'v' } }])) });
+
+  await wide.loadTranslations('l0', '/');
+  expect([wide.t('ns.key'), wide.l('l199', 'ns.key')]).toEqual(['v', 'v']);
+  record('t, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
+  record('l, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
+
+  // A table read whole, and a write, check the state of every locale held.
+  let writes = 0;
+
+  record('translations, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));
+  record('addTranslations, a key of one locale beside 200 locales', 'time', 'µs', 1_000 * time(() => wide.addTranslations({ l5: { ns: { [`k${writes++ % 50}`]: 'v' } } }), { inner: 200 }));
 }, TIMEOUT);
 
 it('enumerating a table', async () => {
