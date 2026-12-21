@@ -12790,6 +12790,50 @@ describe('type inference', () => {
     expect([detailed, nameless]).toHaveLength(2);
   });
 
+  it('describes extracted selectors without pulling an extractor into the core', () => {
+    const plural: Parser.Selector = { param: 'count', kind: 'plural', branches: ['=0', 'one', 'other'], fallback: 'other' };
+    // A nameless catch-all is listed as `*`, and a selector without one states no `fallback`.
+    const nameless: Parser.Selector = { param: 'count', kind: 'plural', branches: ['one', '*'], fallback: '*' };
+    const nested: Parser.Selector = {
+      param: 'gender',
+      kind: 'select',
+      branches: ['female'],
+      when: [{ param: 'count', branch: 'one' }],
+    };
+
+    // The kinds a parser can report ride on the extractor itself, so a consumer
+    // knows what it may check before it reads a single message.
+    const factory: Parser.ExtractSelectorsFactory<{ modifiers?: string[] }> = () =>
+      Object.assign((message: Parser.Value) => (typeof message === 'string' ? [plural, nested] : []), { kinds: ['plural', 'select'] as const });
+    const extract: Parser.ExtractSelectors = factory({ modifiers: [] });
+
+    // A function declaration carries `kinds` as an expando property.
+    function declared(message: Parser.Value): Parser.Selector[] {
+      return typeof message === 'string' ? [nameless] : [];
+    }
+    declared.kinds = ['plural'] as const;
+    const fromDeclaration: Parser.ExtractSelectors = declared;
+
+    // @ts-expect-error an extractor without `kinds` leaves a consumer guessing what it can report
+    const kindless: Parser.ExtractSelectors = () => [];
+    // @ts-expect-error a kind outside the contract is no selector a consumer can check
+    const unknownKind: Parser.Selector = { param: 'n', kind: 'range', branches: [] };
+    // @ts-expect-error `fallback` names the catch-all's key, not whether there is one
+    const flagged: Parser.Selector = { param: 'n', kind: 'plural', branches: ['other'], fallback: true };
+
+    expectTypeOf(extract).parameters.toEqualTypeOf<[Parser.Value, (Parser.ExtractContext | undefined)?]>();
+    expectTypeOf(extract).returns.toEqualTypeOf<readonly Parser.Selector[]>();
+    expectTypeOf(extract.kinds).toEqualTypeOf<readonly ('plural' | 'ordinal' | 'select')[]>();
+    expectTypeOf<Parser.Selector['fallback']>().toEqualTypeOf<string | undefined>();
+
+    expect(extract('a message', { key: 'a.key', locale: 'en' })).toEqual([plural, nested]);
+    expect(extract(42)).toEqual([]);
+    expect(extract.kinds).toEqual(['plural', 'select']);
+    expect(fromDeclaration('a message')).toEqual([nameless]);
+    expect(fromDeclaration.kinds).toEqual(['plural']);
+    expect([kindless, unknownKind, flagged]).toHaveLength(3);
+  });
+
   it('reads the locales a config names off every slot that carries one', () => {
     const config = {
       parser,

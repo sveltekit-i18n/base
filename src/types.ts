@@ -646,6 +646,79 @@ export namespace Parser {
    * extractor the way the app constructs its parser.
    */
   export type ExtractParamsFactory<O = unknown> = (options?: O) => ExtractParams;
+
+  /**
+   * One selector over a parameter, as far as the message can say: the
+   * parameter it renders one of several branches by. A selector over no
+   * parameter is not reported, and a match over several selectors at once
+   * reports each position as a selector of its own, its branches as the
+   * parser projects them. Produced by a parser's build-time extractor and
+   * consumed by a catalogue checker, never by the core.
+   *
+   * A plural category is covered when `branches` includes it; `other` is also
+   * covered by a `fallback` whose key is no plural category of the locale (the
+   * nameless `*` of MessageFormat 2). An exact-number key (`'=0'`, `'0'`)
+   * covers no category of its own. A category no branch covers renders
+   * through the catch-all where the selector has one, and through the
+   * format's own fallback where it has none.
+   */
+  export type Selector = {
+    /** The selected parameter, as `ParamSpec.name` names it. */
+    param: string;
+    /**
+     * How the branch is chosen: a cardinal plural category, an ordinal one, or
+     * the parameter's own value.
+     */
+    kind: 'plural' | 'ordinal' | 'select';
+    /**
+     * Every branch key the message states, each by its value, the catch-all
+     * included: plural categories such as `'one'`, exact-number keys in the
+     * format's own spelling (`'=0'` in ICU, `'0'` in MessageFormat 2), and
+     * MessageFormat 2's nameless catch-all as `'*'`. It lists what the
+     * message states, never what the locale needs: which plural categories a
+     * locale has is `Intl.PluralRules`' to say, in the consumer.
+     */
+    branches: readonly string[];
+    /**
+     * The key, as listed in `branches`, of the branch that takes every value
+     * no other branch takes: `'other'` for ICU, `'*'` for MessageFormat 2,
+     * the key of Fluent's `*[…]` variant, whatever its name. Absent when the
+     * selector has none, as curly's has: its `default` is a link of the
+     * placeholder's fallback chain, which a payload's `default` precedes, not
+     * a branch of the selector.
+     */
+    fallback?: string;
+    /**
+     * The enclosing selector branches this selector lives under, outermost
+     * first, each `branch` named as the enclosing `Selector` lists it in
+     * `branches`. `ParamSpec.when` may spell a branch differently: Fluent's
+     * extractor names a default variant `'*'` there.
+     */
+    when?: readonly { param: string; branch: string }[];
+  };
+
+  /**
+   * Reports the selectors over a parameter a message states, as far as it can
+   * say, so a build-time checker can tell whether each has every branch its
+   * locale needs. Like `ExtractParams`, it is the BUILD-TIME half of the
+   * parser contract, not a member of `T`, shipped as a separate export the
+   * core never calls. It is optional: a parser that ships none has nothing to
+   * check.
+   *
+   * `kinds` names the selector kinds the parser can report; a consumer checks
+   * only those, as a message of this parser may hold no other. Values that are
+   * not messages the parser recognizes yield no selectors rather than
+   * throwing.
+   */
+  export type ExtractSelectors = ((message: Value, context?: ExtractContext) => readonly Selector[]) & {
+    kinds: readonly Selector['kind'][];
+  };
+
+  /**
+   * Builds an `ExtractSelectors` from the same options the runtime parser
+   * takes, as `ExtractParamsFactory` builds an `ExtractParams`.
+   */
+  export type ExtractSelectorsFactory<O = unknown> = (options?: O) => ExtractSelectors;
 }
 
 declare global {

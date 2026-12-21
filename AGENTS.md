@@ -391,8 +391,10 @@ repositories:
   `Parser.T` — a message scanner on the runtime parser object could never be
   shaken out of a browser bundle — so a parser ships it as a separate export
   (which ESM and `sideEffects: false` let a bundle drop) and the core never
-  calls it. `Extension.Documents` is the same half of an extension that
-  renders structured values: a separate export the core never calls, and of
+  calls it; so is the optional `Parser.ExtractSelectors`, the selectors over
+  a parameter a message states, for a catalogue checker.
+  `Extension.Documents` is the same half of an extension that renders
+  structured values: a separate export the core never calls, and of
   `SvelteKitI18n.Register` the core reads `schema` alone, never `documents`.
 - **`config.extensions` is a construction-time pipe.** The constructor returns
   the instance folded through the extensions left to right, so
