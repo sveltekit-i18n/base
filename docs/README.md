@@ -20,6 +20,7 @@ when a `.ts` file is imported from a `.js` module or a plain `<script>`.
 - [Utilities](#utilities)
 - [The parser contract](#the-parser-contract)
 - [TypeScript](#typescript)
+- [Upgrading from 3.6](#upgrading-from-36)
 - [Upgrading from 3.5](#upgrading-from-35)
 - [Upgrading from 3.4](#upgrading-from-34)
 - [Upgrading from 3.3](#upgrading-from-33)
@@ -4493,7 +4494,9 @@ a plain string, which is why `t`/`l` are typed `ParserOutput | string`. See
 
 A parser may also ship a message scanner for schema generation. It is not part
 of `Parser.T` and the core never calls it — see
-[Message parameter extraction](#message-parameter-extraction).
+[Message parameter extraction](#message-parameter-extraction). It may also
+ship an optional one that reports a message's selectors for a catalogue
+checker — see [Message selector extraction](#message-selector-extraction).
 
 ---
 
@@ -4733,6 +4736,93 @@ Every official parser ships one as a root export: `parser-curly`, `parser-icu`,
 `extractParamsFactory`, and `sveltekit-i18n` re-exports the curly one beside
 the instance it types.
 
+### Message selector extraction
+
+A schema says what a message takes, not whether each locale's message has
+every branch its selectors need: a Czech plural that states only `one` and
+`other` has no branch of its own for a `few` count, which then renders through
+the format's catch-all where it has one, and through the format's own fallback
+where it has none. `Parser.ExtractSelectors` is an **optional** build-time
+capability beside `ExtractParams` that lets a catalogue checker find such gaps
+without knowing any parser's syntax: given a translation value, it reports the
+selectors over a parameter the message states, as far as the message can say.
+Like `ExtractParams`, it is no member of `Parser.T`, a parser ships it as a
+separate export (`ExtractSelectorsFactory`, built from the runtime parser's
+options), and **the core never calls it**. A parser that ships none has
+nothing to check.
+
+```typescript
+import type { Parser } from '@sveltekit-i18n/base';
+
+// A parser's side: the kinds it can report ride on the extractor.
+function extract(message: Parser.Value): Parser.Selector[] {
+  return typeof message === 'string' && message.includes('{count, plural,')
+    ? [{ param: 'count', kind: 'plural', branches: ['=0', 'one', 'other'], fallback: 'other' }]
+    : [];
+}
+extract.kinds = ['plural'] as const;
+
+export const extractSelectorsFactory: Parser.ExtractSelectorsFactory = () => extract;
+
+// A checker's side.
+const extractSelectors: Parser.ExtractSelectors = extractSelectorsFactory();
+
+extractSelectors.kinds; // the selector kinds this parser can report
+
+const selectors = extractSelectors('{count, plural, =0 {none} one {# item} other {# items}}', {
+  key: 'cart.items',
+  locale: 'cs',
+});
+```
+
+`kinds` names the selector kinds the parser can report, and a consumer checks
+only those. A value that is not a message the parser recognizes yields `[]`
+rather than throwing; the second argument is the same diagnostic
+`Parser.ExtractContext` `ExtractParams` takes.
+
+**What is reported.** A selector over no parameter (a Fluent term's
+attribute) is not reported. A match over several selectors at once (the key
+tuples of a MessageFormat 2 `.match`) reports each position as a selector of
+its own, its branches as the parser projects them.
+
+**`Parser.Selector` fields:**
+
+- **`param`** — the selected parameter, as `ParamSpec.name` names it.
+- **`kind`** — `'plural'` (a cardinal plural category), `'ordinal'` (an
+  ordinal one) or `'select'` (the parameter's own value).
+- **`branches`** — every branch key the message states, each by its value,
+  the catch-all included: plural categories such as `'one'`, exact-number keys
+  in the format's own spelling (`'=0'` in ICU, `'0'` in MessageFormat 2), and
+  MessageFormat 2's nameless catch-all as `'*'`. It lists what the
+  **message states**, never what the locale needs: which plural categories a
+  locale has is `Intl.PluralRules`' to say, in the consumer.
+- **`fallback`** — the key, as listed in `branches`, of the branch that takes
+  every value no other branch takes; absent when the selector has none.
+- **`when`** — the enclosing selector branches, outermost first, each
+  `branch` named as the enclosing `Parser.Selector` lists it in `branches`.
+  `ParamSpec.when` may spell a branch differently: Fluent's extractor names a
+  default variant `'*'` there.
+
+How the formats of the official parsers list them:
+
+| Format | `branches` | `fallback` |
+|--------|------------|------------|
+| ICU: `{n, plural, one {…} other {…}}` | `['one', 'other']` | `'other'` |
+| MessageFormat 2: `.match $n` with `one {{…}}` and `* {{…}}` | `['one', '*']` | `'*'` |
+| Fluent: `[few] …` and `*[one] …` | `['few', 'one']` | `'one'` |
+| Curly: `{{n:plural; one:…; other:…; default:…;}}` | `['one', 'other']` | absent: `default` is a link of the placeholder's fallback chain, which a payload's `default` precedes, not a branch of the selector |
+| i18next: `{{n}}`, its plural chosen by the key's suffix (`key_one`) | — | — |
+
+`parser-i18next` ships no extractor: its messages state no selector, since
+an i18next plural is a key variant, chosen by key resolution before any
+parser sees the message.
+
+**The consumer's rule.** A plural category is covered when `branches`
+includes it, and `other` is also covered by a `fallback` whose key is no
+plural category of that locale (MessageFormat 2's `*`). An exact-number key
+(ICU's `'=0'`, the `'0'` of curly, MessageFormat 2 and Fluent) covers no
+category of its own.
+
 ### Extensions and the constructor's type
 
 `new I18n(config)` is typed through a construct signature that folds the
@@ -4881,6 +4971,19 @@ import type { Matcher } from '@sveltekit-i18n/base';
 
 const products: Matcher<[route: string]> = (route) => route.startsWith('/products');
 ```
+
+---
+
+## Upgrading from 3.6
+
+A 3.6 config loads in 3.7 as it is, and nothing behaves differently.
+
+### New
+
+- [Message selector extraction](#message-selector-extraction): the optional
+  build-time parser capability `Parser.ExtractSelectors`, which reports the
+  selectors a message states, for a catalogue checker to find a branch a
+  locale's plural lacks.
 
 ---
 
