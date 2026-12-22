@@ -3733,7 +3733,7 @@ instance.
 | Hydration | — | the tab's instance, from the same snapshot, active before the first render | `use()` provides it |
 | Navigation | negotiates, returns the locale and the route | preloads the target locale for the new route | `use()` switches and sets the route at commit, showing what the preload fetched |
 | Preload | the same | the same | none: a preload shows nothing |
-| Navigation to a prerendered page | — (the build's page render) | preloads the locale its translated pathname or `preferredLocale` gave at build time, or else the tab's | `use()` switches to that locale at commit, or keeps the tab's |
+| Navigation to a prerendered page | — (the build's page render) | preloads the locale its translated pathname or `preferredLocale` gave at build time, or else the tab's, [from the page's own tables](#a-navigation-to-a-prerendered-page) where it can | `use()` switches to that locale at commit, or keeps the tab's |
 
 Each preload runs `load`, which preloads the target locale's translations for
 the link's route, and the navigation that commits it shows what that load
@@ -4163,10 +4163,12 @@ The [SvelteKit wiring](#sveltekit) sends the tables a page render loaded with
 the page: its server `load` returns the [snapshot](#snapshotoptions), and the
 browser [hydrates](#hydrateenvelope) it, so what the server loaded is not
 fetched again. A prerendered page is such a page render, run once at build
-time, so its HTML carries the tables the build loaded. A client navigation
-hands no tables over: a live server sends the locale and the route alone, and
-of a prerendered page's data file, which carries the build's tables, the
-browser reads the locale only. It loads what the next route needs itself.
+time, so its HTML carries the tables the build loaded. A client navigation to
+a page a live server renders hands no tables over: the server sends the locale
+and the route alone, and the browser loads what the next route needs itself. A
+navigation to a prerendered page downloads that page's data file, which
+carries the build's tables, and [reads them](#a-navigation-to-a-prerendered-page)
+instead of running the loaders again where it can.
 
 - **A static import** is in the bundle either way, so nothing is fetched for
   it, prerendered or not. The snapshot carries it too, for the active locale and
@@ -4174,12 +4176,14 @@ browser reads the locale only. It loads what the next route needs itself.
   the bundle.
 - **An `import()` loader** runs at build time for a prerendered page, and the
   HTML carries what it delivered. A client navigation fetches the chunks the
-  next route selects — static files, which any host serves, so a static
-  deployment needs nothing else.
+  next route selects, unless the page's data file holds what they deliver —
+  static files either way, which any host serves, so a static deployment needs
+  nothing else.
 - **A `fetch` loader** runs at build time for a prerendered page, so the build
   has to reach its source, and the page shows the catalogue as it stood then.
-  A client navigation runs it in the browser, so the source has to answer the
-  browser too (CORS). A remote `query` cannot back a prerendered page:
+  A client navigation runs it in the browser unless it reads what the page's
+  data file holds, so the source has to answer the browser too (CORS). A
+  remote `query` cannot back a prerendered page:
   SvelteKit refuses to call one while prerendering and points to its
   [`prerender`](https://svelte.dev/docs/kit/remote-functions#prerender)
   function instead, and a static deployment has no server to answer one at run
@@ -4191,8 +4195,9 @@ browser reads the locale only. It loads what the next route needs itself.
   snapshot carries what it delivered, as it does any loader's, and without a
   server `load` SvelteKit inlines each result into the page itself, so the
   page hydrates without fetching it either way. A client navigation fetches
-  the static file the build wrote, so a static deployment needs nothing else
-  while `inputs` lists every argument a load can ask for.
+  the static file the build wrote, or reads the page's data file, so a static
+  deployment needs nothing else while `inputs` lists every argument a load
+  can ask for.
 
 Without a server `load` — an app that prerenders its universal `load` alone —
 nothing is handed over: the browser loads the locale itself before the page
@@ -4200,6 +4205,43 @@ hydrates, so it fetches an `import()` loader's chunks for the first page too,
 and runs a `fetch` loader in the browser from the first page on. A static
 import and a remote `prerender`, whose result SvelteKit inlines into the page,
 are the ways to hydrate that first page without a request.
+
+#### A navigation to a prerendered page
+
+SvelteKit writes the data of a prerendered page next to its HTML
+(`__data.json`) and downloads that file on a navigation to the page, or on its
+preload. With a server `load` it carries the page's tables, in the page's
+locale and its fallbacks, so `load` takes from it what a loader would fetch:
+the loader does not run, and the navigation shows what the build showed.
+
+That holds for a loader that would not have run again anyway once it had
+delivered:
+
+- its data never expires: its own [`cache`](#cache-optional), or without one
+  the config's [`cache`](#cache), is `Infinity`, the default. A loader with
+  any other `cache` runs in the browser, so state one where a navigation has
+  to show newer data than the build's;
+- the build recorded it, for the same route params: a loader that failed
+  during the build runs in the browser;
+- it is the only loader of its namespace and locale, and nothing was seeded
+  into that namespace, so the page's data is its own;
+- the tab called neither [`invalidate()`](#invalidatelocale-namespace) nor
+  [`loadConfig()`](#loadconfigconfig) since it opened. Either asks for newer
+  data than any prerendered page holds, so from then on every loader runs,
+  whichever locale or namespace was invalidated;
+- no extension put a `preload()` of its own on the instance: that one is called
+  instead, and it runs the loaders.
+
+What was read this way counts as loaded, on every later page of the tab, one a
+live server renders included. As from the first page's HTML, a loader that
+does not run throws no `redirect()` or `error()`.
+
+A reload brings no newer messages by itself: a prerendered page opened directly
+or reloaded shows what the build recorded, until the next build, while a page a
+live server renders shows what its source holds at that request. Within the
+tab, a loader whose data never expires keeps what it first delivered for its
+params, whichever of the two brought it, until `invalidate()` or
+`loadConfig()`.
 
 ---
 
@@ -5098,9 +5140,22 @@ const products: Matcher<[route: string]> = (route) => route.startsWith('/product
 
 ## Upgrading from 3.6
 
-A 3.6 config loads in 3.7 as it is, and nothing behaves differently, but for
-a loader that already carried a `required` property: `true` now makes it
-required, and a value that is not a boolean is reported and ignored.
+A 3.6 config loads in 3.7 as it is. What behaves differently:
+
+- **`required` on a loader is read.** In a loader that already carried a
+  property of that name, `true` now makes the loader
+  [required](#required-optional), and a value that is not a boolean is
+  reported and ignored.
+- **A navigation to a prerendered page reads that page's tables.** With
+  [`defineI18n()`](#sveltekit) and a server `load`, 3.6 downloaded the page's
+  data file, read the locale alone and ran the loaders again, so the locale a
+  navigation switched to was downloaded twice. 3.7 takes from the file what a
+  loader whose data never expires would fetch, under the conditions
+  [A navigation to a prerendered page](#a-navigation-to-a-prerendered-page)
+  lists. Such a loader therefore shows the messages of the build where 3.6
+  showed those its source held at the navigation. To run it in the browser
+  again, state a [`cache`](#cache-optional) on it: a number of milliseconds, or
+  `false`.
 
 ### New
 
