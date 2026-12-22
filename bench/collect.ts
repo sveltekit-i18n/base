@@ -3,20 +3,7 @@ import { basename, resolve } from 'node:path';
 
 import { afterAll } from 'vitest';
 
-/**
- * What a row measures, which decides how a difference is read:
- * - `count`: an algorithmic count — calls, keys rebuilt, effect runs,
- *   instantiations, relations. The same on every machine, and a growth fails
- *   the job.
- * - `size`: bytes. The same on every machine, but nearly every change of
- *   runtime code grows one, so a growth is flagged for review.
- * - `time`: milliseconds, which vary from run to run: a difference counts only
- *   beyond the spread of the samples and by more than a share of the median.
- * - `heap`: bytes of heap a process retains, which vary by a few bytes from
- *   process to process: any difference beyond the spread of the samples counts,
- *   and a growth is flagged for review.
- */
-export type Kind = 'count' | 'size' | 'time' | 'heap';
+import type { Kind } from './compare.js';
 
 export type Row = { id: string; kind: Kind; unit: string; value: number };
 

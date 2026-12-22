@@ -770,11 +770,17 @@ green suite only proves what it tests. Every change goes through this cycle:
    a count that grew, a row gone missing, a project of the base that failed —
    unless the pull request carries the `bench-accepted` label (`bench-label.yml`
    re-runs the job when the label changes; where GitHub refuses the re-run, a
-   push or a reopen of the pull request runs it anew). A size that
-   grew, a time beyond its spread and a heap reading that grew beyond its
-   spread are flagged for this review; the spread leaves out the lowest and
-   the highest quarter of the samples, rounded down, so a process that shared
-   the machine with a busy neighbour neither hides a change nor flags one.
+   push or a reopen of the pull request runs it anew). A time and a
+   heap reading show the 99% confidence interval of their change, which a
+   process that shared the machine with a busy neighbour hardly moves: one that
+   holds zero reads `within noise`, whichever way the median went, and only one
+   wholly on one side of zero reads as a change. A time reads `slower` or
+   `faster` only when its median also moved by 3% or more, and `within noise`
+   below that. A size that grew, a
+   time slower by 5% or more and a heap reading that grew, both beyond noise,
+   are flagged for this review. `bench/compare.ts`, which reads a row so, is
+   the same file, byte for byte, in every repository of the family: a change
+   to it is made here, with its tests, and copied to the others.
    A hot path the rows do not cover gets a row
    in the same pull request. Performance work goes where consumers spend the
    most time: the most used scenarios and flows (a `t`/`l` call, a page
