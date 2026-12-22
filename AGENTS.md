@@ -767,7 +767,8 @@ green suite only proves what it tests. Every change goes through this cycle:
    job runs `bench/` that way on every pull request that touches what it
    measures (the `paths` of `bench.yml`) and posts the table as its comment.
    A project of the branch that fails fails the job; so does the comparison —
-   a count that grew, a row gone missing, a project of the base that failed —
+   a count that grew, a time slower by more than 10% with its whole 99.9%
+   interval above zero, a row gone missing, a project of the base that failed —
    unless the pull request carries the `bench-accepted` label (`bench-label.yml`
    re-runs the job when the label changes; where GitHub refuses the re-run, a
    push or a reopen of the pull request runs it anew). A time and a
@@ -776,7 +777,7 @@ green suite only proves what it tests. Every change goes through this cycle:
    holds zero reads `within noise`, whichever way the median went, and only one
    wholly on one side of zero reads as a change. A time reads `slower` or
    `faster` only when its median also moved by 3% or more, and `within noise`
-   below that. A size that grew, a
+   below that. A size that grew, any other
    time slower by 5% or more and a heap reading that grew, both beyond noise,
    are flagged for this review. `bench/compare.ts`, which reads a row so, is
    the same file, byte for byte, in every repository of the family: a change
