@@ -1438,6 +1438,336 @@ describe('/kit', () => {
       void unmount(component);
     });
 
+    describe('a later prerendered page', () => {
+      type Descriptor = Record<string, any>;
+
+      const pair = (namespace: string, extra: Descriptor = {}): Descriptor[] => ['en', 'cs'].map((locale) => ({ locale, namespace, ...extra }));
+
+      // The build and the tab run the same config, whose loaders deliver the
+      // name of the side that ran them.
+      const site = (descriptors: Descriptor[], extra: Record<string, any> = {}, options: Kit.Options = {}) => {
+        const runs: string[] = [];
+
+        const configOf = (side: string, ran: (run: string) => void) => ({
+          parser: valueParser,
+          ...extra,
+          loaders: descriptors.map((descriptor) => ({
+            ...descriptor,
+            loader: descriptor.loader ?? (({ locale, namespace, params }: any) => {
+              const id = Object.values(params).join();
+
+              ran(`${locale}:${namespace}${id && `:${id}`}`);
+
+              return Promise.resolve({ title: `${namespace} ${locale} ${side}${id && ` ${id}`}` });
+            }),
+          })),
+        });
+
+        const wiring = defineI18n(configOf('live', (run) => { runs.push(run); }) as any, options) as unknown as Kit.T<any>;
+
+        const built = async (path: string, locale: string, { preferred = true, seed }: { preferred?: boolean; seed?: Record<string, any> } = {}) => {
+          const instance = new I18n({ ...configOf('build', () => {}), extensions: undefined } as any) as any;
+
+          await instance.loadTranslations(locale, path);
+          if (seed) instance.addTranslations(seed);
+
+          return universalEvent(path, wire({ i18n: { ...instance.snapshot({ records: true }), ...(preferred ? { preferred: true } : {}) } }));
+        };
+
+        const open = async (path = '/en', locale = 'en') => {
+          const data = cell<object>(await wiring.load(await built(path, locale)));
+          const { component } = mountLayout(wiring, data);
+
+          onTestFinished(() => { void unmount(component); });
+
+          const { i18n } = data.current as { i18n: any };
+
+          await vi.waitFor(() => expect(i18n.locale).toBe(locale));
+          runs.length = 0;
+
+          const commit = async (pass: object) => {
+            data.current = pass;
+            flushSync();
+            await vi.waitFor(() => expect(i18n.loading).toBe(false));
+          };
+
+          return { i18n, commit };
+        };
+
+        return { wiring, runs, built, open };
+      };
+
+      it('switches to the locale of its file without running a loader', async () => {
+        const { wiring, runs, built, open } = site(pair('common'));
+        const { i18n, commit } = await open();
+        const pass = await wiring.load(await built('/cs', 'cs'));
+
+        expect(i18n.locale).toBe('en');
+        expect(i18n.snapshot({ records: true }).route).toBe('/en');
+
+        await commit(pass);
+        expect(i18n.locale).toBe('cs');
+        expect(i18n.t('common.title')).toBe('common cs build');
+        expect(runs).toEqual([]);
+        expect(i18n.snapshot({ records: true }).records).toEqual([{ id: '["cs","common"]' }]);
+
+        await commit(await wiring.load(await built('/cs/about', 'cs')));
+        expect(runs).toEqual([]);
+      });
+
+      it('takes a namespace of the page, and the params it was built for', async () => {
+        const { wiring, runs, built, open } = site([...pair('common'), ...pair('item', { routes: [/^\/en\/item\/(?<id>\d+)$/] })]);
+        const { i18n, commit } = await open('/en/item/1');
+
+        await commit(await wiring.load(await built('/en/item/2', 'en')));
+        expect(i18n.t('item.title')).toBe('item en build 2');
+        expect(runs).toEqual([]);
+
+        const other = await built('/en/item/3', 'en');
+
+        await commit(await wiring.load({ ...await built('/en/item/4', 'en'), data: other.data }));
+        expect(i18n.t('item.title')).toBe('item en live 4');
+        expect(runs).toEqual(['en:item:4']);
+      });
+
+      it('takes the fallback locale\'s tables too', async () => {
+        const { wiring, runs, built, open } = site(
+          [...pair('common'), ...pair('about', { routes: ['/cs/about'] })],
+          { fallbackLocale: 'en' },
+        );
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs/about', 'cs')));
+        expect(i18n.l('en', 'about.title')).toBe('about en build');
+        expect(i18n.t('about.title')).toBe('about cs build');
+        expect(runs).toEqual([]);
+      });
+
+      it.each<[string, Descriptor, Record<string, any>, boolean]>([
+        ['a number on the loader', { cache: 60_000 }, {}, true],
+        ['0 on the loader', { cache: 0 }, {}, true],
+        ['false on the loader', { cache: false }, {}, true],
+        ['a number in the config', {}, { cache: 60_000 }, true],
+        ['false in the config', {}, { cache: false }, true],
+        ['Infinity on the loader', { cache: Infinity }, { cache: 60_000 }, false],
+        ['Infinity in the config', {}, { cache: Infinity }, false],
+      ])('runs a loader exactly when its cache expires: %s', async (_name, own, extra, runsLive) => {
+        const { wiring, runs, built, open } = site(pair('common', own), extra);
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(i18n.t('common.title')).toBe(`common cs ${runsLive ? 'live' : 'build'}`);
+        expect(runs).toEqual(runsLive ? ['cs:common'] : []);
+      });
+
+      it.each<[string, (i18n: any) => unknown]>([
+        ['invalidate()', (i18n) => i18n.invalidate()],
+        ['invalidate() of another locale', (i18n) => i18n.invalidate('en')],
+        ['loadConfig()', (i18n) => i18n.loadConfig({ parser: valueParser, loaders: ['en', 'cs'].map((locale) => ({ locale, namespace: 'common', loader: () => Promise.resolve({ title: `common ${locale} live` }) })) })],
+      ])('runs the loaders once the app asked for newer data: %s', async (_name, act) => {
+        const { wiring, built, open } = site(pair('common'));
+        const { i18n, commit } = await open();
+
+        await act(i18n);
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(i18n.t('common.title')).toBe('common cs live');
+      });
+
+      it('still takes them when an extension invalidated the instance it was given', async () => {
+        const { wiring, runs, built, open } = site(pair('common'), {
+          extensions: [(i18n: any) => {
+            i18n.invalidate();
+
+            return i18n;
+          }],
+        });
+        const { commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(runs).toEqual([]);
+      });
+
+      it('runs the loaders of a namespace several of them fill', async () => {
+        const { wiring, runs, built, open } = site([...pair('common'), ...pair('common', { routes: ['/cs'] }), ...pair('nav')]);
+        const { commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(runs).toEqual(['cs:common', 'cs:common']);
+      });
+
+      it('runs the loader of a namespace the build seeded', async () => {
+        const { wiring, runs, built, open } = site([...pair('common'), ...pair('nav')]);
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs', { seed: { cs: { common: { title: 'seed' } } } })));
+        expect(i18n.t('common.title')).toBe('common cs live');
+        expect(i18n.t('nav.title')).toBe('nav cs build');
+        expect(runs).toEqual(['cs:common']);
+      });
+
+      it('runs a loader the file does not record', async () => {
+        const failing = { locale: 'cs', namespace: 'nav', loader: vi.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue({ title: 'nav live' }) };
+        const { wiring, built, open } = site([...pair('common'), failing], { log: { level: 'error', logger: { error: () => {} } } });
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(i18n.t('nav.title')).toBe('nav live');
+        expect(i18n.t('common.title')).toBe('common cs build');
+      });
+
+      it('joins a fetch in flight rather than replacing it', async () => {
+        let deliver!: (data: object) => void;
+        const loader = vi.fn(({ route }: { route: string }) => (route === '/cs/slow' ? new Promise((resolve) => { deliver = resolve; }) : Promise.resolve({ title: 'build' })));
+        const { wiring, built, open } = site([{ locale: 'en', namespace: 'common', loader: () => Promise.resolve({ title: 'en' }) }, { locale: 'cs', namespace: 'common', loader }]);
+        const { i18n, commit } = await open();
+        const event = await built('/cs', 'cs');
+
+        loader.mockClear();
+
+        const slow = i18n.preload('cs', '/cs/slow');
+        const pass = wiring.load({ ...event, url: url('/cs/slow') });
+
+        deliver({ title: 'live' });
+        await slow;
+        await commit(await pass);
+        expect(i18n.t('common.title')).toBe('live');
+        expect(loader).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves the page as it is on a hover, and keeps what the hover read for a later one', async () => {
+        const { wiring, runs, built, open } = site(pair('common'));
+        const { i18n, commit } = await open();
+
+        await wiring.load(await built('/cs/about', 'cs'));
+        expect(i18n.locale).toBe('en');
+        expect(i18n.t('common.title')).toBe('common en build');
+
+        // A live page of a hybrid app sends the locale alone.
+        await commit(await wiring.load(universalEvent('/cs/app', page('/cs/app', 'cs'))));
+        expect(i18n.t('common.title')).toBe('common cs build');
+        expect(runs).toEqual([]);
+      });
+
+      it('reads the tab\'s own locale from an unmarked file, and no other', async () => {
+        const { wiring, runs, built, open } = site([...pair('common'), ...pair('about', { routes: ['/about'] })]);
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/about', 'cs', { preferred: false })));
+        expect(i18n.locale).toBe('en');
+        expect(i18n.t('about.title')).toBe('about en live');
+        expect(runs).toEqual(['en:about']);
+      });
+
+      it('reads the file of a site under a base path', async () => {
+        const { wiring, runs, built, open } = site([...pair('common'), ...pair('about', { routes: ['/about'] })], { basePath: '/repo' });
+        const { i18n, commit } = await open('/repo/');
+
+        await commit(await wiring.load(await built('/repo/about', 'cs')));
+        expect(i18n.t('about.title')).toBe('about cs build');
+        expect(runs).toEqual([]);
+      });
+
+      it('applies what it read in the order of the loaders, beside those that run', async () => {
+        // Joins the namespaces, so the later loader wins a key both deliver.
+        const preprocess = (input: Record<string, object>) => Object.assign({}, ...Object.values(input));
+        const { wiring, runs, built, open } = site([...pair('news', { cache: 60_000 }), ...pair('common')], { preprocess });
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(i18n.t('title')).toBe('common cs build');
+        expect(runs).toEqual(['cs:news']);
+      });
+
+      it('asks through a `preload()` an extension replaced', async () => {
+        const asked: unknown[][] = [];
+        const { wiring, runs, built, open } = site(pair('common'), {
+          extensions: [(i18n: any) => {
+            const { preload } = i18n;
+
+            i18n.preload = (...args: unknown[]) => {
+              asked.push(args);
+
+              return preload(...args);
+            };
+
+            return i18n;
+          }],
+        });
+        const { i18n, commit } = await open();
+
+        await commit(await wiring.load(await built('/cs', 'cs')));
+        expect(asked).toEqual([['cs', '/cs']]);
+        expect(i18n.t('common.title')).toBe('common cs live');
+        expect(runs).toEqual(['cs:common']);
+      });
+
+      it('takes an empty delivery as one, and runs a loader whose namespace the tables lack', async () => {
+        const loader = vi.fn(() => Promise.resolve({}));
+        const { wiring, runs, built, open } = site([...pair('common'), { locale: 'cs', namespace: 'empty', loader }]);
+        const { i18n, commit } = await open();
+        const event = await built('/cs', 'cs');
+        const { i18n: payload } = event.data as { i18n: any };
+
+        loader.mockClear();
+        delete payload.translations.cs.common;
+
+        await commit(await wiring.load(event));
+        expect(i18n.t('common.title')).toBe('common cs live');
+        expect(runs).toEqual(['cs:common']);
+        expect(loader).not.toHaveBeenCalled();
+      });
+
+      it('fetches at commit what was invalidated since the pass', async () => {
+        const { wiring, runs, built, open } = site(pair('common'));
+        const { i18n, commit } = await open();
+        const pass = await wiring.load(await built('/cs', 'cs'));
+
+        i18n.invalidate('cs');
+        await commit(pass);
+        expect(i18n.t('common.title')).toBe('common cs live');
+        expect(runs).toEqual(['cs:common']);
+      });
+
+      it('keeps what it shows when a fetch of another route lands later', async () => {
+        let deliver!: (data: object) => void;
+        const loader = vi.fn(({ route }: { route: string }) => (route === '/en/slow' ? new Promise((resolve) => { deliver = resolve; }) : Promise.resolve({ title: 'build' })));
+        const { wiring, built, open } = site([...pair('common'), { locale: 'en', namespace: 'item', routes: [/^\/en\/(?:slow|item)$/], loader }]);
+        const { i18n, commit } = await open();
+        const slow = i18n.preload('en', '/en/slow');
+
+        await commit(await wiring.load(await built('/en/item', 'en')));
+        expect(i18n.t('item.title')).toBe('build');
+
+        deliver({ title: 'late' });
+        await slow;
+        expect(i18n.t('item.title')).toBe('build');
+      });
+
+      it('switches at its commit over a client setLocale() still loading', async () => {
+        let deliver!: (data: object) => void;
+        const { wiring, runs, built, open } = site([...pair('common'), { locale: 'de', namespace: 'common', loader: () => new Promise((resolve) => { deliver = resolve; }) }]);
+        const { i18n, commit } = await open();
+        const pass = await wiring.load(await built('/cs', 'cs'));
+        const switching = i18n.setLocale('de');
+
+        const committed = commit(pass);
+
+        deliver({ title: 'de' });
+        await Promise.all([switching, committed]);
+        expect(i18n.locale).toBe('cs');
+        expect(i18n.t('common.title')).toBe('common cs build');
+        expect(runs).toEqual([]);
+      });
+
+      it('runs every loader for a file without records', async () => {
+        const { wiring, runs, open } = site(pair('common'));
+        const { commit } = await open();
+
+        await commit(await wiring.load(universalEvent('/cs', prerendered('/cs', 'cs'))));
+        expect(runs).toEqual(['cs:common']);
+      });
+    });
+
     it('never runs preferredLocale in the browser on a pass that carries the server\'s data', async () => {
       const preferredLocale = vi.fn((event: Kit.Event) => event.params.lang);
       const wiring = setup({}, { preferredLocale });

@@ -1,3 +1,4 @@
+import { I18n, type Loader } from '@sveltekit-i18n/base';
 import { defineI18n } from '@sveltekit-i18n/base/kit';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterAll, expect, it } from 'vitest';
@@ -58,4 +59,35 @@ it('the first page in the browser', async () => {
   let page: Awaited<ReturnType<typeof load>>;
 
   record(`the first page in the browser without a hand-off, its first commit until settled (${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => commit(page), { setup: async () => { page = await load(); } }));
+}, 600_000);
+
+// The data file of a prerendered page is its page render's data, tables included.
+it('a navigation to a prerendered page', async () => {
+  const data = table(1_000, 'namespaces');
+  let runs = 0;
+
+  const config = {
+    parser,
+    log,
+    loaders: loaders(data, ['en', 'cs']).map((descriptor) => ({ ...descriptor, loader: async (props: Loader.Props) => { runs += 1; return descriptor.loader(props); } })),
+  };
+  const { load } = defineI18n(config);
+
+  const visit = async (locale: string) => {
+    const path = `/${locale}`;
+    const built = new I18n(config);
+
+    await built.loadTranslations(locale, path);
+    runs = 0;
+
+    return load({ url: new URL(`https://x.test${path}`), params: {}, route: { id: path }, data: { i18n: { ...structuredClone(built.snapshot({ records: true })), preferred: true } } });
+  };
+
+  expect((await visit('en')).i18n.locale).toBe('en');
+
+  const { i18n } = await visit('cs');
+
+  await i18n.loadTranslations('cs', '/cs');
+  expect(i18n.t('ns0.k0')).toBe('v0');
+  record('loader runs of a navigation to a prerendered page in another locale (50 loaders)', 'count', 'runs', runs);
 }, 600_000);

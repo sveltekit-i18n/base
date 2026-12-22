@@ -35,7 +35,8 @@ export namespace Kit {
   /**
    * What the server branch of `load` returns under `i18n`: the negotiated
    * locale and the route always, the tables and their records on a page
-   * render only. Plain data, for `devalue`.
+   * render only. A prerendered page's data file is that page render's, so a
+   * navigation to one reads its tables too. Plain data, for `devalue`.
    */
   export type Payload = Omit<Snapshot.Envelope, 'translations'> & Partial<Pick<Snapshot.Envelope, 'translations'>> & {
     /**

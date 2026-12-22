@@ -460,7 +460,8 @@ repositories:
   while silently hiding the rest.
 - **`/kit` is wiring over the public surface.** `defineI18n(config, options)`
   returns `handle`, `load`, `use` and `get`, and reaches the core only through
-  the instance's public members. One `load` serves both layout files, split by
+  the instance's public members, but for `pagePreload`, which `I18n.svelte.ts`
+  exports and no entry re-exports. One `load` serves both layout files, split by
   `'cookies' in event`; the server branch reads `url` before any return (a
   load re-runs on a navigation only for what it read) and sends the tables on
   a page render only, the locale and the route on a data request, and marks a
@@ -481,7 +482,16 @@ repositories:
   pass that builds it activates — every later pass is a `preload()` of one
   target, since it may be a hover, and keeps the token on the pass; the
   commit hands it on, to the switch (`loadTranslations`) and to the stay
-  (`setRoute`). A pass that builds it and hydrates nothing, for a config
+  (`setRoute`). A pass whose payload carries tables is a navigation to a
+  prerendered page, whose data file is its page render's data: its preload is
+  `pagePreload`'s, which starts and joins what `preload()` would, but whose
+  fetches take from the payload (`#carriedBy`) what a loader delivered to the
+  build instead of running it — a loader whose window is `Infinity`, recorded
+  for the same params, alone in its namespace and locale, and with no seed
+  there. It is bound to the `#epoch` the instance has once the extensions ran,
+  so an `invalidate()` or a reconfiguration ends it for the tab, and gives way
+  to a `preload()` an extension put in place of the instance's own. It never
+  hydrates: a hand-off activates, and the pass may be a hover. A pass that builds it and hydrates nothing, for a config
   with a `cache: false` loader, keeps the tables its activation left
   (`tab.activated`, never in `data`, which the app may hold in deep state),
   and the first commit takes that activation as its own — calls nothing —

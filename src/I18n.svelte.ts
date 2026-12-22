@@ -257,6 +257,21 @@ const loadFailure = (locale: Config.Locale, route: string | undefined) => `Faile
  */
 type HeldConfig<P extends Parser.Params, O> = Omit<Config.T<P, O>, 'loaders'> & { loaders?: Loader.Resolved[] };
 
+/** What a request finds without its loader, or `undefined` where that has to run. */
+type Carried = (request: LoadRequest) => Translations.Input | undefined;
+
+/** `preload()` of a page that carries its own snapshot. */
+type PagePreload = (locale: Config.Locale, route: string, page: Snapshot.Envelope) => Promise<Loader.Preloaded | undefined>;
+
+/**
+ * For `/kit` alone: `preload()` of the instance as it stands now, which takes
+ * from the snapshot a page carries what its loaders would fetch. An
+ * invalidation or a reconfiguration since asks for newer data than any page
+ * was built with, so every loader runs from then on, as it does through a
+ * `preload()` an extension put in place of the core's.
+ */
+let pagePreload: (i18n: I18n) => PagePreload;
+
 class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, TranslationSchema = never, LocaleUnion extends string = string> {
   // -- reactive state ---------------------------------------------------------
 
@@ -395,6 +410,17 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   #preloads = new WeakMap<object, Preload>();
 
   #destroyed = false;
+
+  static {
+    pagePreload = (i18n) => {
+      const core = i18n as unknown as I18nCore;
+      const epoch = core.#epoch;
+
+      return (locale, route, page) => (core.#epoch === epoch && core.preload === core.#ownPreload
+        ? core.#preload(locale, route, core.#carriedBy(page))
+        : core.preload(locale, route));
+    };
+  }
 
   constructor(config?: Config.T<ParserParams, ParserOutput>) {
     if (config) void this.loadConfig(config);
@@ -704,7 +730,11 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * whose outcome it then gets; one nobody awaits never becomes an unhandled
    * rejection.
    */
-  preload = (locale: Config.LocaleInput<LocaleUnion>, route?: string): Promise<Loader.Preloaded | undefined> => untrack(() => {
+  preload = (locale: Config.LocaleInput<LocaleUnion>, route?: string): Promise<Loader.Preloaded | undefined> => this.#preload(locale, route);
+
+  readonly #ownPreload = this.preload;
+
+  #preload = (locale: Config.LocaleInput<LocaleUnion>, route?: string, carried?: Carried): Promise<Loader.Preloaded | undefined> => untrack(() => {
     const resolved = !locale || this.#inert('preload') || this.#unserved(locale) ? undefined : this.#resolveLocale(locale);
 
     if (!resolved) return Promise.resolve(undefined);
@@ -729,7 +759,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // is no answer to it, so a load that holds one is not joined.
     const joinable = requests.length ? this.#joinable(key, requests) : undefined;
     const joined = joinable?.fetches.filter(isFresh).every((fetch) => this.#fetchOf(fetch.request, fetch.route) === fetch) ? joinable : undefined;
-    const started = joined || !requests.length ? undefined : this.#start(resolved, target, key, requests, [], []);
+    const started = joined || !requests.length ? undefined : this.#start(resolved, target, key, requests, [], [], carried);
 
     if (started) started.uncommitted = true;
 
@@ -1156,10 +1186,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * running again. A fetch that delivered stays in the table until a load
    * waiting on it has applied or parked the delivery; any other, and one of a
    * loader with `cache: false`, leaves it with its outcome, so the next load
-   * runs the loader again. The `cache` expiry is evaluated by load triggers,
-   * not here.
+   * runs the loader again. What `carried` holds is the outcome of its fetch in
+   * place of a run. The `cache` expiry is evaluated by load triggers, not here.
    */
-  #fetch(requests: LoadRequest[], route: string): { fetches: Fetch[]; run: () => void } {
+  #fetch(requests: LoadRequest[], route: string, carried?: Carried): { fetches: Fetch[]; run: () => void } {
     const started: Array<{ fetch: Fetch; outcome: { resolve: (fetched: Fetched) => void; reject: (reason: unknown) => void } }> = [];
 
     const fetches = requests.map((request) => {
@@ -1187,7 +1217,14 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
           if (!fetched?.deliveries.length || fetch.request.loader.cache === false) this.#dropFetch(fetch);
         };
 
-        fetchTranslation(fetch.request, route).then((fetched) => {
+        const data = carried?.(fetch.request);
+        const { loader, signature } = fetch.request;
+
+        const fetching = data === undefined
+          ? fetchTranslation(fetch.request, route)
+          : Promise.resolve<Fetched>({ deliveries: [{ loader, signature, data, asked: 0 }], controlFlow: [] });
+
+        fetching.then((fetched) => {
           release(fetched);
           outcome.resolve(fetched);
         }, (reason: unknown) => {
@@ -1198,6 +1235,30 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     };
 
     return { fetches, run };
+  }
+
+  /**
+   * Reads off a page's snapshot what a loader that never expires delivered
+   * for the same params, where the snapshot can tell it: from a namespace no
+   * other loader fills and nothing was seeded into.
+   */
+  #carriedBy({ translations, records = [], seeds = {} }: Snapshot.Envelope): Carried {
+    const signatures = new Map(records.map(({ id, signature = '' }) => [id, signature]));
+    const fallbackCache = this.#cacheValue();
+    const sources = new Map<Config.Locale, Map<string, number>>();
+
+    (this.#config?.loaders ?? noLoaders).forEach(({ locale, namespace }) => {
+      const ofLocale = sources.get(locale) ?? new Map<string, number>();
+
+      sources.set(locale, ofLocale.set(String(namespace), (ofLocale.get(String(namespace)) ?? 0) + 1));
+    });
+
+    return ({ loader: { id, locale, namespace, cache = fallbackCache }, signature }) => {
+      if (id === null || signatures.get(id) !== signature || cache !== Number.POSITIVE_INFINITY) return undefined;
+      if (sources.get(locale)?.get(String(namespace)) !== 1 || hasOwn(read(seeds, locale) ?? {}, namespace)) return undefined;
+
+      return read(read(translations, locale), namespace);
+    };
   }
 
   /** The fetch in flight that answers `request` from `route`. */
@@ -2535,7 +2596,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   }
 
   /** Fetches `requests` as a load in flight under `key`, and settles it. */
-  #start(locale: Config.Locale, route: string, key: string, requests: LoadRequest[], calls: Call[], unparked: Unparked[]): InflightLoad {
+  #start(locale: Config.Locale, route: string, key: string, requests: LoadRequest[], calls: Call[], unparked: Unparked[], carried?: Carried): InflightLoad {
     const onRoute = route ? ` and '${route}' route` : '';
 
     let rejection: ControlFlow | undefined;
@@ -2543,7 +2604,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     const promise = new Promise<void>((resolve, reject) => { outcome = { resolve, reject }; });
 
-    const { fetches, run } = this.#fetch(requests, route);
+    const { fetches, run } = this.#fetch(requests, route, carried);
 
     const entry: InflightLoad = { key, config: this.#config, promise, loaders: requests.map(({ loader }) => loader), fetches, severed: new Set(), calls, unparked, uncommitted: false };
 
@@ -2734,5 +2795,5 @@ const I18n = I18nCore as unknown as I18nConstructor;
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- the name is the point
 interface I18n<ParserParams extends Parser.Params = any, ParserOutput = string, TranslationSchema = never, LocaleUnion extends string = string> extends I18nCore<ParserParams, ParserOutput, TranslationSchema, LocaleUnion> {}
 
-export { I18n };
+export { I18n, pagePreload };
 export default I18n;

@@ -3,7 +3,7 @@ import { getContext, setContext, untrack } from 'svelte';
 import { BROWSER } from '#kit-env';
 import { serverHalf } from '#kit-server';
 
-import { I18n } from '../I18n.svelte.js';
+import { I18n, pagePreload } from '../I18n.svelte.js';
 import { logError, logger, loggerFactory, setLogger } from '../logger.js';
 import type { Config, Loader, Snapshot } from '../types.js';
 import type { LocaleRequest } from '../utils.js';
@@ -339,7 +339,7 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
   // with a `cache: false` loader, until the first commit reads them. None of
   // it lives in `data`, which the app may hold in deep state. A server keeps
   // nothing between requests.
-  const tab: { i18n?: I18n; surface?: unknown; answer?: string; switching?: Switching; lapse?: Lapse; commits: number; activated?: object } = { commits: 0 };
+  const tab: { i18n?: I18n; surface?: unknown; pagePreload?: ReturnType<typeof pagePreload>; answer?: string; switching?: Switching; lapse?: Lapse; commits: number; activated?: object } = { commits: 0 };
 
   // The wiring's own switch, while the locale has not moved from where it
   // started: that switch is no client change, while a locale that moved is.
@@ -431,7 +431,9 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
       ? answered(i18n)
       : payload ? payload.locale : negotiate(event, BROWSER ? navigator.languages : undefined).locale;
 
-    if (BROWSER) Object.assign(tab, { i18n, surface });
+    // Bound once the extensions ran, whose own `loadConfig()` is no change of
+    // what the pages were built with.
+    if (BROWSER && fresh) Object.assign(tab, { i18n, surface, pagePreload: pagePreload(i18n) });
 
     let preloaded: Loader.Preloaded | undefined;
 
@@ -445,10 +447,11 @@ export const defineI18n = <const C extends Config.T<any, any> = Config.T<any, an
       // The request of a navigation that may never commit, a hover's
       // included: it activates nothing, and its token lets the commit show
       // what it fetched. The commit switches to a changed answer, or else
-      // stays.
+      // stays. A prerendered page's file holds what its loaders delivered to
+      // the build, so what never expires is read from it, not fetched again.
       const target = (answer !== answered(i18n) ? answer : undefined) ?? heading(i18n);
 
-      if (target) preloaded = await i18n.preload(target, route);
+      if (target) preloaded = await (payload?.translations ? tab.pagePreload!(target, route, { ...payload, translations: payload.translations }) : i18n.preload(target, route));
     }
 
     // Unless a hand-off holds it back, the commit would run a loader with
