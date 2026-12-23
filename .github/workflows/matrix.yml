@@ -7,8 +7,8 @@ name: Matrix
 # - Suite: the package's suite on the lockfile's TypeScript, on Ubuntu on
 #   every maintained Node line, and on Bun and Deno where the package names a
 #   command for them.
-# - Platforms: a smoke test on macOS and on Windows, on Node 24: the install,
-#   the build and, where the package names one, its `smoke` command, which
+# - Platforms: a smoke test on macOS (Intel) and on Windows, on Node 24: the
+#   install, the build and, where the package names one, its `smoke` command, which
 #   proves it imports and runs one basic pass there; the full suite stays on
 #   Ubuntu. They run on every event but a pull request: on a push to master
 #   and on a release, whose `publish.yml` calls the caller's `tests.yml` for
@@ -164,7 +164,9 @@ jobs:
     # `github` is the caller's event, so a pull request of any caller leaves
     # them out.
     if: inputs.platforms && inputs.legs != 'linux' && github.event_name != 'pull_request'
-    runs-on: ${{ matrix.os == 'macOS' && 'macos-latest' || 'windows-latest' }}
+    # Intel, as GitHub often finds no Apple silicon runner (`macos-latest`) and
+    # cancels the job.
+    runs-on: ${{ matrix.os == 'macOS' && 'macos-26-intel' || 'windows-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # A group is the repository's, so this queues the macOS jobs of every
     # package and workflow of the caller's repository, one at a time, rather
