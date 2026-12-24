@@ -391,8 +391,8 @@ export namespace Loader {
      * Function returning a `Promise` with translation data. You can use it to load files locally, fetch it from your API etc...
      * It must not await a load of the same instance for the route it was called with: that load can be the one waiting for it, which then never settles.
      *
-     * Whatever it throws is logged and the rest of the load lands without this loader's data – unless the loader is `required`, whose every throw
-     * rejects the load as described below – except SvelteKit's `redirect()` and `error()` below 500,
+     * Whatever it throws is logged and the rest of the load lands without this loader's data. Two things reject the load instead, as described
+     * below: any throw of a `required` loader, and SvelteKit's `redirect()` and `error()` below 500,
      * told by their shape: an integer `status` from 300 to 308 with a string `location`, or from 400 to 499 with an object `body`, each an own property
      * of a value that is neither an `Error` of this realm nor tagged `'Error'` (a thrown `Response` fails soft).
      *

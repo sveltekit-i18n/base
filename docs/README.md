@@ -311,7 +311,7 @@ and route params), so its throw is no access check: a route guards itself in
 its own `load`.
 
 What SvelteKit then does depends on where and when the load runs (checked
-against SvelteKit 2.70 and 3.5):
+against SvelteKit 2.70 and 3.7):
 
 - **In the root layout**, an `error()` renders SvelteKit's static
   `src/error.html`, not your `+error.svelte`, and a client navigation reloads
@@ -734,16 +734,16 @@ try {
 ```
 
 Awaited in a SvelteKit `load` — the one [`defineI18n()`](#sveltekit) returns
-does — the error is no `redirect()` and no `error()`, so SvelteKit takes it
-for an [unexpected error](https://svelte.dev/docs/kit/errors#Unexpected-errors):
-it answers with a 500 and hands the error, `cause` included, to the
-`handleError` hook. The wiring's `load` runs in the root layout, above every
-`+error.svelte`, so a page render gets SvelteKit's fallback error page
-(`src/error.html`). On a client navigation, SvelteKit hands the error to
-the client's `handleError` and then loads the new URL as a full page, as it
-does for any error the root layout's load throws there (see
-[the loader](#loader-required)). To answer with another status, throw SvelteKit's own
-`error()` from the loader: one below 500 rejects the load as it is, for any
+does — the error is no `redirect()` and no `error()`, so SvelteKit takes it for
+an [unknown error](https://svelte.dev/docs/kit/errors#Unknown-errors)
+(SvelteKit 2 calls it unexpected): it answers with a 500 and hands the error,
+`cause` included, to the `handleError` hook. The wiring's `load` runs in the
+root layout, above every `+error.svelte`, so a page render gets SvelteKit's
+fallback error page (`src/error.html`). On a client navigation, SvelteKit hands
+the error to the client's `handleError` and then loads the new URL as a full
+page, as it does for any error the root layout's load throws there (see [the
+loader](#loader-required)). To answer with another status, throw SvelteKit's
+own `error()` from the loader: one below 500 rejects the load as it is, for any
 loader.
 
 Only a boolean is accepted; any other value is reported and ignored. The field
@@ -1072,8 +1072,9 @@ object `{ 0: 'x', 1: 'y' }` replaced it, beside `common.list.0` and
 Should it throw, what brought the data keeps none of it: neither table
 changes, and no loader counts as loaded, so the next trigger runs them.
 `addTranslations()` and `hydrate()` throw the error, and a load rejects with it
-— unless a loader of the load threw SvelteKit's control flow, which the load
-rejects with instead, the error only logged. The calls that share a load
+— unless a loader of the load threw SvelteKit's control flow, or a
+[`required`](#required-optional) loader threw, which the load rejects with
+instead, the error only logged. The calls that share a load
 rejecting with it are undone, their route aside ([see `loader`](#loader-required)). A load that fetched part of itself
 again after an [invalidation](#invalidatelocale-namespace) keeps the part that
 landed first. [`loadConfig()`](#loadconfigconfig) rejects with it too, but keeps
@@ -2118,7 +2119,8 @@ The **active** locale — the one whose translations are loaded. Assigning it is
 a shorthand for a fire-and-forget `setLocale()`, so the value advances once the
 new locale's translations resolved, not synchronously on assignment. It does
 not advance when a loader throws SvelteKit's `redirect()` or an `error()` below
-500, which an assignment only logs ([see `loader`](#loader-required)).
+500, or a [`required`](#required-optional) one throws anything, which an
+assignment only logs ([see `loader`](#loader-required)).
 
 ```svelte
 <script>
@@ -2268,7 +2270,8 @@ It does not evaluate the [`cache`](#cache) window; the next activating trigger
 does. An activating trigger selecting the same loaders for the same locale
 and route joins it: `loading` turns `true`, the locale activates when the shared load
 settles, and both calls share its outcome — when a loader throws SvelteKit's
-control flow, both reject with it. Once it has settled, the activating call
+control flow, or a [`required`](#required-optional) one throws anything, both
+reject with it. Once it has settled, the activating call
 fetches nothing (a [`cache: false`](#cache-optional) loader aside) and
 activates at once, unless the locale's `cache` window has elapsed in the
 meantime.
@@ -2429,7 +2432,8 @@ async function openEditor() {
   evaluated by the next activating trigger, after which the next call refetches.
 - [`invalidate()`](#invalidatelocale-namespace) severs it like any other
   load, and a loader that throws is logged and records nothing, so the next
-  call retries; SvelteKit's control flow rejects the call
+  call retries; SvelteKit's control flow, and whatever a
+  [`required`](#required-optional) loader throws, rejects the call
   ([see `loader`](#loader-required)).
 
 ---
@@ -2442,12 +2446,13 @@ Requests a locale. If a route is already set the load starts immediately;
 otherwise it fires when the route arrives. A locale nothing serves (no loader,
 no translations, and no served locale under [`defaultLocale`](#defaultlocale)
 or, in a config without it, [`fallbackLocale`](#fallbacklocale)) resolves
-without changing anything;
-until the instance knows a locale — before a config is loaded — every request
-is kept, for the config to serve. A loader's `redirect()` or `error()` below
-500 rejects the call and undoes it: the requested locale, the route and the
-route params go back to what it replaced, unless a later call that has not
-failed came in the meantime ([see `loader`](#loader-required)).
+without changing anything; until the instance knows a locale — before a config
+is loaded — every request is kept, for the config to serve. A loader's
+`redirect()` or `error()` below 500, or whatever a
+[`required`](#required-optional) one throws, rejects the call and undoes it:
+the requested locale, the route and the route params go back to what it
+replaced, unless a later call that has not failed came in the meantime ([see
+`loader`](#loader-required)).
 
 ---
 
@@ -2456,11 +2461,12 @@ failed came in the meantime ([see `loader`](#loader-required)).
 **Type:** `(route: string, options?: { preloaded?: Loader.Preloaded | undefined }) => Promise<void>`
 
 Updates the current route, without [`basePath`](#basepath), and loads
-route-scoped translations for the requested locale, if one is known. A loader's `redirect()` or `error()` below
-500 rejects the call and undoes it, as it does
-[`setLocale()`](#setlocalelocale)'s. `{ preloaded }` takes the token of a
-[`preload()`](#preloadlocale-route) of the requested locale and this route, as
-[`loadTranslations()`](#loadtranslationslocale-route-options) does.
+route-scoped translations for the requested locale, if one is known. A loader's
+`redirect()` or `error()` below 500, or whatever a
+[`required`](#required-optional) one throws, rejects the call and undoes it, as
+it does [`setLocale()`](#setlocalelocale)'s. `{ preloaded }` takes the token of
+a [`preload()`](#preloadlocale-route) of the requested locale and this route,
+as [`loadTranslations()`](#loadtranslationslocale-route-options) does.
 
 ---
 
@@ -2780,6 +2786,11 @@ resolved, and the last request wins. Every component reads the one reactive
 instance, so they switch together, and none of them shows a locale with
 another locale's tables.
 
+They hold in Svelte's default mode. Under Svelte's `experimental.async`, and in
+a `fork()`, they are not guaranteed: from Svelte 5.58.1 on, a switch made while
+a batch waits on an `await` can fail to show, and what a fork wrote can be
+missing after it commits.
+
 ### A switch
 
 `setLocale()`, or assigning `locale`, loads the locale's tables first.
@@ -2813,15 +2824,15 @@ with the same answer switches again.
 
 ### Rapid consecutive switches
 
-Each call is a request, and the last one wins. A switch a later one
-superseded never shows its locale, whichever load settles first: its promise
-resolves without activating, and what it loaded lands in the tables unseen. A
-call that repeats a request in flight joins its load instead of loading again.
-A request for a locale nothing serves is no request: it supersedes nothing.
-A loader that fails soft — throws anything but control flow — is logged, and
-the switch still activates with what the other loaders delivered. Should the
-last call fail on a loader's `redirect()` or `error()` below 500
-([see `loader`](#loader-required)), or on a
+Each call is a request, and the last one wins. A switch a later one superseded
+never shows its locale, whichever load settles first: its promise resolves
+without activating, and what it loaded lands in the tables unseen. A call that
+repeats a request in flight joins its load instead of loading again. A request
+for a locale nothing serves is no request: it supersedes nothing. A loader that
+fails soft — one that is not [`required`](#required-optional) and throws
+anything but control flow — is logged, and the switch still activates with what
+the other loaders delivered. Should the last call fail on a loader's
+`redirect()` or `error()` below 500 ([see `loader`](#loader-required)), or on a
 [`required`](#required-optional) loader that threw, it is undone, and the
 request before it is loaded and shown.
 
@@ -2830,7 +2841,7 @@ request before it is loaded and shown.
 - `i18n loading concurrency` › `concurrent identical load triggers share one in-flight load`
 - `i18n loading concurrency` › `does not let a request for a locale nothing serves supersede the one before it`
 - `i18n loading concurrency` › `switches to a locale one of whose loaders fails soft, showing the rest`
-- `i18n loaders that throw` › `a \`required\` loader` › `undoes the call it fails, and runs alone on the next trigger`
+- `i18n loaders that throw` › ``a `required` loader`` › `undoes the call it fails, and runs alone on the next trigger`
 - `i18n loaders that throw` › `activates what an earlier switch asked for once a later one is undone and a load of it settled, the %s settling first`
 
 ### Late responses from superseded requests
@@ -2952,7 +2963,7 @@ rejects and is undone, and what was shown before stays. A
 [`required`](#required-optional) loader that throws anything else rejects the
 preload, and the call, the same way.
 
-- `i18n loaders that throw` › `a \`required\` loader` › `rejects the call that follows a preload it failed, and runs again on the next trigger`
+- `i18n loaders that throw` › ``a `required` loader`` › `rejects the call that follows a preload it failed, and runs again on the next trigger`
 - `i18n preload` › `rejects with the control flow its loader threw, and one nobody awaits raises nothing`
 - `i18n preload` › `settles with an activating call whose load it shares, rejecting with its control flow`
 - `i18n preload` › `fetches at the call only what failed soft in its preload, and shows it all at once`
@@ -4977,7 +4988,9 @@ How the formats of the official parsers list them:
 | Curly: `{{n:plural; one:…; other:…; default:…;}}` | `['one', 'other']` | absent: `default` is a link of the placeholder's fallback chain, which a payload's `default` precedes, not a branch of the selector |
 | i18next: `{{n}}`, its plural chosen by the key's suffix (`key_one`) | — | — |
 
-`parser-i18next` ships no extractor: its messages state no selector, since
+`parser-curly` 3.4, `parser-icu` 3.2, `parser-mf2` 3.2 and `parser-fluent` 3.1
+each export theirs as `extractSelectorsFactory`. `parser-i18next` ships no
+selector extractor: its messages state no selector, since
 an i18next plural is a key variant, chosen by key resolution before any
 parser sees the message.
 
@@ -5170,6 +5183,13 @@ A 3.6 config loads in 3.7 as it is. What behaves differently:
   build-time parser capability `Parser.ExtractSelectors`, which reports the
   selectors a message states, for a catalogue checker to find a branch a
   locale's plural lacks.
+
+### Companion releases
+
+- [`@sveltekit-i18n/parser-curly`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-curly) 3.4, [`@sveltekit-i18n/parser-icu`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-icu) 3.2, [`@sveltekit-i18n/parser-mf2`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-mf2) 3.2 and [`@sveltekit-i18n/parser-fluent`](https://github.com/sveltekit-i18n/parsers/tree/master/parser-fluent) 3.1 export `extractSelectorsFactory`, the [selector extractor](#message-selector-extraction) of their format. Each needs base 3.7.
+- [`@sveltekit-i18n/typegen`](https://github.com/sveltekit-i18n/typegen) 3.3 checks through it that every locale states the plural branches it needs, grades each diagnostic in its `diagnostics` option, and generates or checks the types from the command line.
+- [`sveltekit-i18n`](https://github.com/sveltekit-i18n/lib) 3.8 runs on base 3.7 and re-exports `extractSelectorsFactory`.
+- [`@sveltekit-i18n/sv`](https://github.com/sveltekit-i18n/sv) 1.4 adds a script that checks the translations to the project it sets up.
 
 ---
 
