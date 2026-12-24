@@ -43,6 +43,12 @@ type Shown = { tables: Assembled };
 class LocaleState {
   held = $state.raw<LocaleTables | undefined>(undefined);
 
+  /** What was last written to `held`, whichever view it shows in. */
+  written: LocaleTables | undefined = undefined;
+
+  /** Its group in `#groups`, from its first write on. */
+  group: Set<LocaleState> | undefined = undefined;
+
   constructor(readonly locale: Config.Locale, readonly position: number) {}
 }
 
@@ -343,6 +349,18 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   /** Written whenever a locale that showed no tables gets them, for a read that found none. */
   #appeared = $state.raw<object>({});
 
+  /**
+   * The states of `#states`, grouped so that one of a group tells whether all
+   * of it shows what was last written there. The first writes one call makes
+   * are a group: they are one batch's, and no other batch wrote those
+   * locales, so a view shows them together or not at all. A locale written
+   * again is a group of its own.
+   */
+  #groups = new Set<Set<LocaleState>>();
+
+  /** Both tables while every locale shows what was last written to it, once they are known. */
+  #latest: Assembled | undefined = { held: [], raw: {}, translations: {} };
+
   /** The version of the tables last written. */
   #version = 0;
 
@@ -353,7 +371,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * two batches' writes to it alone, so it misses a batch that commits after
    * a later one wrote: only the locales' own states tell that.
    */
-  #shown = $state.raw<Shown>({ tables: { held: [], raw: {}, translations: {} } });
+  #shown = $state.raw<Shown>({ tables: this.#latest! });
 
   /** Where `t` is kept while its locale shows no tables. */
   #tableless: Translating = {};
@@ -510,17 +528,27 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /**
    * Both tables of every locale, the same objects until one of them changes,
-   * as `#shown` keeps them. It reads every locale's state, so whoever reads a
-   * table whole follows them all.
+   * as `#shown` and `#latest` keep them. It reads every locale's state, so
+   * whoever reads a table whole follows them all.
    */
   #assembled(): Assembled {
     const shown = this.#shown;
-    const known = shown.tables;
+    const tables = [shown.tables, this.#latest].find((known) => known && this.#holds(known)) ?? this.#assemble();
 
+    if (!this.#latest && this.#states.every((state) => state.held === state.written)) this.#latest = tables;
+
+    return shown.tables = tables;
+  }
+
+  /** Whether each locale's state holds what `known` was assembled from. */
+  #holds(known: Assembled): boolean {
     // A locale that got its state since holds nothing where a discarded
     // `fork()` wrote it, as nothing is known of it.
-    if (this.#states.every((state, position) => state.held === known.held[position])) return known;
+    return this.#states.every((state, position) => state.held === known.held[position]);
+  }
 
+  /** Both tables, assembled from what each locale's state holds. */
+  #assemble(): Assembled {
     const held = this.#states.map((state) => state.held);
     // In the order their first tables landed: a locale a discarded `fork()`
     // wrote first has its state from then.
@@ -533,7 +561,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       .sort((a, b) => a.tables.since - b.tables.since);
     const tableOf = (name: 'raw' | 'translations') => Object.fromEntries(listed.flatMap(({ locale, tables }) => (tables[name] === undefined ? [] : [[locale, tables[name]]])));
 
-    return shown.tables = { held, raw: tableOf('raw'), translations: tableOf('translations') };
+    return { held, raw: tableOf('raw'), translations: tableOf('translations') };
   }
 
   #followed: Assembled = $derived.by(() => this.#assembled());
@@ -541,10 +569,24 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   /**
    * What `#assembled()` gives, through one derived for a reader that follows
    * it. No other read may take the derived: a server keeps the first value of
-   * one created while a component renders, and before Svelte 5.52 of any.
+   * one created while a component renders, and before Svelte 5.52 of any. It
+   * asks one state of each group instead of every locale's.
    */
   get #tables(): Assembled {
-    return $effect.tracking() ? this.#followed : this.#assembled();
+    if ($effect.tracking()) return this.#followed;
+
+    return this.#latest && this.#showsWritten() ? this.#latest : this.#assembled();
+  }
+
+  /** Whether every locale shows what was last written to it. */
+  #showsWritten(): boolean {
+    for (const group of this.#groups) {
+      const state: LocaleState | undefined = group.values().next().value;
+
+      if (state && state.held !== state.written) return false;
+    }
+
+    return true;
   }
 
   /**
@@ -557,11 +599,18 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const held = [...shown.held];
     const written = new Set<number>();
     const tables = new Set<Translations.Input>();
+    const firsts = new Set<LocaleState>();
+    const show = (state: LocaleState, next: LocaleTables | undefined) => {
+      state.held = state.written = held[state.position] = next;
+      written.add(state.position);
+      this.#regroup(state, firsts);
+    };
 
     locales.forEach((locale) => {
       const next = { raw: read<Translations.Input>(raw, locale), translations: read<Translations.Input>(translations, locale) };
+      const replaced = read<Translations.Input>(shown.translations, locale);
 
-      if (read(shown.raw, locale) === next.raw && read(shown.translations, locale) === next.translations) return;
+      if (read(shown.raw, locale) === next.raw && replaced === next.translations) return;
 
       const state = this.#stateOf(locale);
       const known = state.held;
@@ -569,10 +618,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
       if (!known) this.#appeared = {};
 
-      state.held = held[state.position] = next.raw === undefined && next.translations === undefined ? undefined : { ...next, version, since: known?.since ?? version };
-      written.add(state.position);
+      show(state, next.raw === undefined && next.translations === undefined ? undefined : { ...next, version, since: known?.since ?? version });
 
-      [read<Translations.Input>(shown.translations, locale), next.translations].forEach((table) => {
+      [replaced, next.translations].forEach((table) => {
         if (table !== undefined) tables.add(table);
       });
     });
@@ -582,12 +630,27 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     shown.held.forEach((kept, position) => {
       if (kept?.translations === undefined || written.has(position) || !tables.has(kept.translations)) return;
 
-      this.#states[position].held = held[position] = { raw: kept.raw, translations: kept.translations, version: this.#version += 1, since: kept.since };
+      show(this.#states[position], { raw: kept.raw, translations: kept.translations, version: this.#version += 1, since: kept.since });
     });
 
     // Both tables are what the states now hold, so the next read assembles
     // nothing while each state still holds what it holds here.
-    this.#shown = { tables: { held, raw, translations } };
+    const assembled = { held, raw, translations };
+
+    this.#latest = shown === this.#latest ? assembled : undefined;
+    this.#shown = { tables: assembled };
+  }
+
+  /** Puts a state just written in the group of the call's `firsts`, or in one of its own once it was written before. */
+  #regroup(state: LocaleState, firsts: Set<LocaleState>): void {
+    const known = state.group;
+
+    if (known?.size === 1) return;
+
+    known?.delete(state);
+    state.group = known ? new Set() : firsts;
+    state.group.add(state);
+    this.#groups.add(state.group);
   }
 
   /** The state of `locale`, made on its first write. */

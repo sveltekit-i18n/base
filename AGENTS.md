@@ -112,8 +112,12 @@ repositories:
   one state every write to a table replaces, holds both public tables as that
   write left them; a read assembles them again only when a locale's state
   holds something else, in the order the locales' first tables landed, so a
-  discarded `fork()` leaves each in place, and a table read whole checks the
-  state of every locale held. `t` for an active locale is a `$derived` over
+  discarded `fork()` leaves each in place. A tracked read of a table whole
+  follows the state of every locale held; any other one checks one state per
+  group (`#groups`), and gives `#latest` where each shows what was last
+  written: the first writes one call makes are one batch's, and no other batch
+  wrote those locales, so a view shows them all or none, while a locale
+  written again is a group of its own. `t` for an active locale is a `$derived` over
   the states of that locale and its fallbacks alone, of which a call reads a
   fallback's only for a key the locale lacks: a write to another locale
   leaves `t` alone, since a `t` it changed would hold back every later batch

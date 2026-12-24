@@ -57,7 +57,7 @@ it('t and l', async () => {
   record('t, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
   record('l, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
 
-  // A table read whole, and a write, check the state of every locale held.
+  // A table read whole where nothing tracks it, and a write, check one state of each group of locales first written together.
   let writes = 0;
 
   record('translations, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));

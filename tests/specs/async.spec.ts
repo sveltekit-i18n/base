@@ -537,6 +537,54 @@ describe('`t` under Svelte\'s async batching', () => {
     expect([t('greeting'), instance.t('greeting')]).toEqual(['Hi', 'Hi']);
   });
 
+  it.each([
+    ['the first locale of a call that wrote several', { en: { greeting: 'Forked' } }],
+    ['another locale of a call that wrote several', { de: { greeting: 'Forked' } }],
+    ['a locale of a call that wrote several and a new one', { de: { greeting: 'Forked' }, cs: { greeting: 'Forked' } }],
+    ['new locales alone', { cs: { greeting: 'Forked' }, sk: { greeting: 'Forked' } }],
+  ])('shows an untracked read what a fork wrote to %s only once it commits, beside a later write', async (_, forked: Record<string, Record<string, string>>) => {
+    const seeded = { en: { greeting: 'Hello' }, de: { greeting: 'Hallo' }, pl: { greeting: 'Hej' } };
+    const later = { fr: { greeting: 'Salut' }, pl: { greeting: 'Later' } };
+    const instance = await activated(seeded);
+    const seen = () => [instance.translations, instance.rawTranslations].map((table) => ({ ...table }));
+
+    const committed = fork(() => {
+      instance.addTranslations(forked);
+
+      expect(seen()).toEqual([{ ...seeded, ...forked }, { ...seeded, ...forked }]);
+    });
+
+    expect(seen()).toEqual([seeded, seeded]);
+
+    instance.addTranslations(later);
+    flushSync();
+
+    const { translations } = instance;
+
+    expect(seen()).toEqual([{ ...seeded, ...later }, { ...seeded, ...later }]);
+    expect(instance.translations).toBe(translations);
+
+    await committed.commit();
+    flushSync();
+
+    expect(seen()).toEqual([{ ...seeded, ...forked, ...later }, { ...seeded, ...forked, ...later }]);
+    expect(instance.translations).toBe(instance.translations);
+  });
+
+  it('shows an untracked read what is written after a fork that wrote several locales is discarded', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
+
+    fork(() => { instance.addTranslations({ de: { greeting: 'Forked' }, cs: { greeting: 'Forked' } }); }).discard();
+    flushSync();
+
+    expect(instance.translations).toEqual({ en: { greeting: 'Hello' } });
+
+    instance.addTranslations({ de: { greeting: 'Hallo' } });
+
+    expect(instance.translations).toEqual({ en: { greeting: 'Hello' }, de: { greeting: 'Hallo' } });
+    expect(instance.translations).toBe(instance.translations);
+  });
+
   it('lists the locales in the order their first tables landed, whatever a discarded fork wrote before', async () => {
     const instance = await activated({ en: { greeting: 'Hello' } });
 
