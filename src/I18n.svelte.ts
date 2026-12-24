@@ -439,7 +439,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * a fire-and-forget `setLocale()` — the value therefore updates once the
    * locale's translations resolved, not synchronously on assignment. It does
    * not advance when a loader throws SvelteKit's `redirect()` or an `error()`
-   * below 500, which an assignment only logs.
+   * below 500, or a `required` one throws anything, which an assignment only
+   * logs.
    */
   get locale(): Config.LocaleInput<LocaleUnion> | undefined {
     return this.#locale;
@@ -672,7 +673,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * latest per loader, and the activating trigger that asks for them applies
    * it. It
    * leaves `cache` expiry to the next activating trigger. A loader's
-   * `redirect()` or `error()` below 500 rejects it all the same.
+   * `redirect()` or `error()` below 500, or whatever a `required` one throws,
+   * rejects it all the same.
    *
    * `{ preloaded }` hands an activating call the token of a `preload()` for
    * the same locale and route. The call then evaluates no `cache` window — the
@@ -797,7 +799,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * the next activating trigger. It honours the load records, so calling it
    * on every interaction fetches once — a loader with `cache: false` runs each
    * time on its routes — and what it loads stays loaded across routes. A
-   * loader's `redirect()` or `error()` below 500 rejects it.
+   * loader's `redirect()` or `error()` below 500, or whatever a `required` one
+   * throws, rejects it.
    */
   loadNamespace = (namespace: Loader.Key, locale?: Config.LocaleInput<LocaleUnion>): Promise<void> => untrack(() => {
     if (this.#inert('loadNamespace')) return Promise.resolve();
@@ -817,9 +820,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * is severed: its load settles, but what it returns or throws is discarded —
    * it predates the invalidation — and an activating trigger fetches it again,
    * once, before its locale activates. It leaves it to the next trigger when
-   * another loader of its load threw SvelteKit's control flow that still
-   * counts, which rejects the trigger, and when the refetch is severed too. A
-   * namespace invalidation leaves the locale's `cache` window where it was.
+   * another loader of its load threw SvelteKit's control flow, or a `required`
+   * one threw, that still counts, which rejects the trigger, and when the
+   * refetch is severed too. A namespace invalidation leaves the locale's
+   * `cache` window where it was.
    */
   invalidate = (locale?: Config.LocaleInput<LocaleUnion>, namespace?: Loader.Key): void => {
     if (this.#inert('invalidate')) return;
