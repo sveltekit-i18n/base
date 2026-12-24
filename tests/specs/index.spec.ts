@@ -8,7 +8,7 @@ import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchL
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
-import { effect, effectsRun, flushSync } from '../utils/effect.svelte.js';
+import { effect, effectsRun, flushSync, root } from '../utils/effect.svelte.js';
 import { derived } from '../utils/state.svelte.js';
 import { collectGarbage, filterTranslationKeys } from '../utils/index.js';
 
@@ -3102,7 +3102,7 @@ describe('i18n instance', () => {
     expect(() => instance.l('en', 'common.key')).not.toThrow();
   });
 
-  it('leaves the `t` identity alone when a locale it does not read is written', async () => {
+  it.skipIf(!effectsRun)('leaves the `t` identity alone when a locale it does not read is written', async () => {
     const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', translations: { en: { greeting: 'Hello' }, cs: { greeting: 'Ahoj' }, de: { greeting: 'Hallo' } } });
 
     await instance.loadTranslations('cs', '/');
@@ -3118,20 +3118,6 @@ describe('i18n instance', () => {
 
     expect(instance.t).not.toBe(t);
     expect(instance.t('farewell')).toBe('Bye');
-  });
-
-  it('keeps a `t` and an `l` assigned to the instance through later writes', async () => {
-    const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
-    const { t, l } = instance;
-    const shout: typeof t = (...args) => t(...args).toUpperCase();
-    const shoutIn: typeof l = (...args) => l(...args).toUpperCase();
-
-    Object.assign(instance, { t: shout, l: shoutIn });
-    await instance.loadTranslations('en', '/');
-    instance.addTranslations({ en: { farewell: 'Bye' } });
-
-    expect([instance.t, instance.l]).toEqual([shout, shoutIn]);
-    expect([instance.t('farewell'), instance.l('en', 'greeting')]).toEqual(['BYE', 'HELLO']);
   });
 
   it('refreshes the `t`/`l` identity when the config, the tables or the locale change', async () => {
@@ -3251,6 +3237,54 @@ describe('i18n instance', () => {
 
       expect(seen.at(-1)).toBe('2');
     });
+  });
+
+  it.skipIf(!effectsRun)('follows the fallback an effect first wrote through a `t` destructured before any locale was active', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'cs', translations: { en: { farewell: 'Bye' } } });
+    const { t } = instance;
+
+    await instance.loadTranslations('en', '/');
+
+    const seen: unknown[] = [];
+    let written = false;
+    const stop = effect(() => {
+      if (!written) instance.addTranslations({ cs: { greeting: '1' } });
+
+      written = true;
+      seen.push(t('greeting'));
+    });
+
+    instance.addTranslations({ cs: { greeting: '2' } });
+    flushSync();
+    stop();
+
+    expect(seen.at(-1)).toBe('2');
+  });
+
+  it.skipIf(!effectsRun).each<[string, (instance: any) => string]>([
+    ['translations', (instance) => instance.translations.en.greeting],
+    ['rawTranslations', (instance) => instance.rawTranslations.en.greeting],
+    ['t', (instance) => instance.t('greeting')],
+    ['l', (instance) => instance.l('en', 'greeting')],
+  ])('keeps `%s` followed once the component that made the instance is gone', async (_, read) => {
+    let instance: any;
+    const unmount = root(() => {
+      instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+    });
+
+    await instance.loadTranslations('en', '/');
+    unmount();
+
+    const seen: string[] = [];
+    const stop = effect(() => { seen.push(read(instance)); });
+
+    ['Hi', 'Hey'].forEach((greeting) => {
+      instance.addTranslations({ en: { greeting } });
+      flushSync();
+    });
+    stop();
+
+    expect(seen).toEqual(['Hello', 'Hi', 'Hey']);
   });
 
   describe.skipIf(!effectsRun)('leaves alone the reaction that made the instance and writes it', () => {

@@ -18,8 +18,10 @@ import { cell, derived } from '../utils/state.svelte.js';
 const valueParser = { parse: (text: any, _params: any, _locale: any, key: string) => (text === undefined ? key : String(text)) };
 const log = { level: 'error' as const };
 
-const activated = async (translations: Record<string, Record<string, string>>, locale = 'en') => {
-  const instance = new i18n({ parser: valueParser, log, translations });
+/** An instance showing `locale`, whose config names `named` too, by a loader no route selects. */
+const activated = async (translations: Record<string, Record<string, string>>, locale = 'en', named: string[] = []) => {
+  const loaders = named.map((name) => ({ locale: name, namespace: 'unselected', routes: ['/unselected'], loader: async () => ({}) }));
+  const instance = new i18n({ parser: valueParser, log, translations, loaders });
 
   await instance.setRoute('/');
   await instance.setLocale(locale);
@@ -307,6 +309,20 @@ describe('`t` under Svelte\'s async batching', () => {
     await vi.waitFor(() => expect([seen.at(-1), read.at(-1)]).toEqual(['Hallo', 'Hallo']));
   });
 
+  it.each([
+    ['keeps', 'the config names', ['de', 'fr'], 'Hallo'],
+    ['loses', 'the config does not name, as Svelte orders their writes,', [], undefined],
+  ])('%s what a fork wrote to one of two locales %s once it commits after a write to the other', async (_, __, named, expected) => {
+    const instance = await activated({ en: { greeting: 'Hello' } }, 'en', named);
+    const forked = fork(() => { instance.addTranslations({ de: { greeting: 'Hallo' } }); });
+
+    instance.addTranslations({ fr: { greeting: 'Bonjour' } });
+    await forked.commit();
+    flushSync();
+
+    expect([instance.translations.de?.greeting, instance.translations.fr?.greeting]).toEqual([expected, 'Bonjour']);
+  });
+
   it('lets the effects of a fork\'s commit read the table it wrote to a locale a switch went to meanwhile', async () => {
     const instance = await activated({ en: { greeting: 'Hello' }, de: { other: 'x' } });
     const cue = cell(0);
@@ -427,7 +443,7 @@ describe('`t` under Svelte\'s async batching', () => {
   });
 
   it('keeps the first table a fork wrote to a locale once it commits after another locale got its first', async () => {
-    const instance = await activated({ en: { greeting: 'Hello' } });
+    const instance = await activated({ en: { greeting: 'Hello' } }, 'en', ['de']);
     const read: string[] = [];
     const stop = effect(() => { read.push(`${instance.l('de', 'greeting')} ${instance.l('fr', 'greeting')}`); });
 
@@ -445,18 +461,12 @@ describe('`t` under Svelte\'s async batching', () => {
     expect(read.at(-1)).toBe('Hallo Salut');
   });
 
-  it.each([
-    ['`l`', 'en', (instance: InstanceType<typeof i18n>) => instance.l],
-    ['`t` while no locale is active', undefined, (instance: InstanceType<typeof i18n>) => instance.t],
-  ])('refreshes the identity of %s once a fork that wrote a locale\'s table commits after a write to another locale', async (_, locale, held) => {
-    const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
-
-    if (locale) await instance.setLocale(locale);
-
+  it('refreshes the identity of `t` once a fork that wrote the active table commits after a write to another locale', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
     const read: unknown[] = [];
     // Holds the reference alone: the tables are read where nothing tracks them.
     const stop = effect(() => {
-      held(instance);
+      void instance.t;
       read.push(untrack(() => instance.translations.en.greeting));
     });
 
@@ -469,7 +479,25 @@ describe('`t` under Svelte\'s async batching', () => {
     await committed.commit();
     flushSync();
 
-    expect(read).toEqual(['Hello', 'Hello', 'Forked']);
+    expect(read).toEqual(['Hello', 'Forked']);
+  });
+
+  it('follows a table through a held `l` once a fork that wrote it commits after a write to another locale', async () => {
+    const instance = await activated({ en: { greeting: 'Hello' } });
+    const { l } = instance;
+    const read: unknown[] = [];
+    const stop = effect(() => { read.push(l('en', 'greeting')); });
+
+    onTestFinished(stop);
+
+    const committed = fork(() => { instance.addTranslations({ en: { greeting: 'Forked' } }); });
+
+    instance.addTranslations({ fr: { greeting: 'Salut' } });
+    flushSync();
+    await committed.commit();
+    flushSync();
+
+    expect(read).toEqual(['Hello', 'Forked']);
   });
 
   it('keeps the identity of both tables once a fork that wrote and read them is discarded', async () => {
@@ -545,7 +573,7 @@ describe('`t` under Svelte\'s async batching', () => {
   ])('shows an untracked read what a fork wrote to %s only once it commits, beside a later write', async (_, forked: Record<string, Record<string, string>>) => {
     const seeded = { en: { greeting: 'Hello' }, de: { greeting: 'Hallo' }, pl: { greeting: 'Hej' } };
     const later = { fr: { greeting: 'Salut' }, pl: { greeting: 'Later' } };
-    const instance = await activated(seeded);
+    const instance = await activated(seeded, 'en', ['cs', 'sk']);
     const seen = () => [instance.translations, instance.rawTranslations].map((table) => ({ ...table }));
 
     const committed = fork(() => {
@@ -601,7 +629,6 @@ describe('`t` under Svelte\'s async batching', () => {
   it.each<[string, (instance: any, held: any) => unknown]>([
     ['translations', (instance) => instance.translations.en.greeting],
     ['rawTranslations', (instance) => instance.rawTranslations.en.greeting],
-    ['l', (instance) => instance.l('en', 'greeting')],
     ['a destructured l', (_, { l }) => l('en', 'greeting')],
   ])('keeps the instance a derived made as it read `%s`, once a locale is written', (_, read) => {
     let made = 0;

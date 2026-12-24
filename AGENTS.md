@@ -104,53 +104,35 @@ repositories:
 ## Architecture you must respect
 
 - **Runes-based core.** All state lives as `$state`/`$derived` class fields in
-  `src/I18n.svelte.ts` (the config as `$state.raw`, and both tables as one
-  `$state.raw` per locale, `#locales`, which `#write` replaces for the locales
-  a write changed alone: Svelte orders the writes two batches make to one
-  signal and keeps the later one, so a single state for all locales would let
-  a write to one locale replace what a `fork()` wrote to another. `#shown`, the
-  one state every write to a table replaces, holds both public tables as that
-  write left them; a read assembles them again only when a locale's state
-  holds something else, in the order the locales' first tables landed, so a
-  discarded `fork()` leaves each in place. A tracked read of a table whole
-  follows the state of every locale held; any other one checks one state per
-  group (`#groups`), and gives `#latest` where each shows what was last
-  written: the first writes one call makes are one batch's, and no other batch
-  wrote those locales, so a view shows them all or none, while a locale
-  written again is a group of its own. `t` for an active locale is a `$derived` over
-  the states of that locale and its fallbacks alone, of which a call reads a
-  fallback's only for a key the locale lacks: a write to another locale
-  leaves `t` alone, since a `t` it changed would hold back every later batch
-  that awaits `t`. What a `$derived` gives for the tables and for `t`, a
-  plain method gives too (`#assembled`, `#boundTo`), and only a read under
-  `$effect.tracking()` takes the `$derived`: a server keeps the first value
-  of one created while a component renders, and before Svelte 5.52 of any, so
-  no write and no untracked read may go through it. `t` is kept beside the
-  active locale's tables with the `version` of each table it reads, never
-  the table, or two locales that fall back to each other would keep every
-  replaced one alive. A locale's state is made plainly on its first write,
-  never in an `$effect.root()`: Svelte keeps a reaction from following a state
-  made while it runs, so one that makes an instance and writes it does not run
-  again for its own writes. One that wrote a locale first in an instance made
-  before it follows that locale through what the constructor made: every
-  tracked read, a call of a held `t` or `l` included, takes a `$derived` of
-  the instance or `#shown`. Async mode has a `$derived` follow the
-  `$derived`s it makes, never the states, so an instance a reaction made
-  (`#owned`) reads its tables without one. `l`, and `t` while no locale is
-  active, are accessors over a memo kept with the assembled tables, since
-  `$effect.tracking()` is true inside a `$derived` (before Svelte 5.19.8 not
-  in one read outside an effect, which is why an untracked read of the tables
-  reads `#shown` too): a tracked read
-  follows every locale's state, as only those tell a `fork()` that commits
-  after a later write, and any other read follows `#shown` alone, so it costs
-  the same however many locales are held. All of it holds under Svelte's
-  async mode (`experimental.async`, `fork()`) from Svelte 5.58.1, the first
-  whose `fork().commit()` keeps, per signal, the later of two batches' writes:
-  on an earlier Svelte nothing is promised under async mode, and nothing in
-  the core exists for one. Deep
-  state would hand proxies to loaders, `preprocess` and `snapshot()` in the
-  browser) — a `.svelte.ts` module compiled by the CONSUMER's
-  bundler, not at publish time. The public surface is one reactive instance:
+  `src/I18n.svelte.ts` (the config as `$state.raw`, and both tables as a
+  `$state.raw` per locale the config names as the instance is made, `#named`
+  — the loaders' locales and those of `translations` — beside one that every
+  other locale shares, `#others`). Of two batches' writes to one signal
+  Svelte keeps the later one, so in a single state a write to one locale
+  would replace what a `fork()` wrote to another; two locales the config does
+  not name still meet that way, which the docs state. Every one of those
+  states is made in the constructor: a reaction never follows a state made
+  while it runs, so one made on a locale's first write would leave an effect
+  that wrote it without its changes. `#shown`, a state too, holds both tables
+  whole as the last write left them, and is replaced by every write. A
+  tracked read of a table whole follows every part, as only those tell a
+  `fork()` that commits after a later write, and assembles the tables again
+  where a part holds something else; an untracked one gives what the last
+  write left (`#settled`) after reading `#shown` alone, so it costs the same
+  however many locales are held. A call of `t` or `l` reads its locale's part,
+  and a fallback's only for a key the locale lacks. `t`'s identity follows
+  the parts of the active locale and its fallbacks alone, since a `t` a write
+  to another locale changed would hold back every later batch that awaits
+  it; `l`'s, and `t`'s while no locale is active, follows `#shown` alone, as
+  each read of a `$derived` outside an effect checks all it follows. No
+  `$derived` stands between a read and the tables: the server memoizes one
+  made during a render (before Svelte 5.52 any), and one made in a component
+  stops with it. All of it holds under Svelte's async mode
+  (`experimental.async`, `fork()`) from Svelte 5.58.1; on an earlier Svelte
+  nothing is promised under async mode, and nothing in the core exists for
+  one. Deep state would hand proxies to loaders, `preprocess` and
+  `snapshot()` in the browser) — a `.svelte.ts` module compiled by the
+  CONSUMER's bundler, not at publish time. The public surface is one reactive instance:
   properties (`locale`, `locales`, `loading`, `initialized`, `translations`,
   `rawTranslations`), reactive functions (`t`, `l`), `fallbackLocales`, which
   is reactive when called, promise-returning

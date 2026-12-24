@@ -2,6 +2,7 @@ import { I18n } from '@sveltekit-i18n/base';
 import type { Config } from '@sveltekit-i18n/base';
 import { expect, it } from 'vitest';
 
+import { effect } from '../tests/utils/effect.svelte.js';
 import { collect, time, timeAsync } from './collect.js';
 import { key, loaders, log, n, navigate, parser, table } from './data.js';
 
@@ -57,7 +58,13 @@ it('t and l', async () => {
   record('t, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
   record('l, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
 
-  // A table read whole where nothing tracks it, and a write, check one state of each group of locales first written together.
+  // An effect follows what it reads, which a read outside one does not.
+  effect(() => {
+    record('t in an effect, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
+    record('l in an effect, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
+    record('translations in an effect, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));
+  })();
+
   let writes = 0;
 
   record('translations, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));
