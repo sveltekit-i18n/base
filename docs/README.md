@@ -2020,8 +2020,8 @@ back the function it handed back before, until a read assembles the tables —
 a tracked read of either, or any read of
 [`translations`](#translations--rawtranslations);
 whichever function it is translates from the current tables. So does `t`
-after a discarded `fork()` that wrote only a fallback's tables or called
-`loadConfig()`: what already follows `t` keeps the function it had, while a
+while a `fork()` that wrote only a fallback's tables or called `loadConfig()`
+is open and after it is discarded: what already follows `t` keeps the function it had, while a
 read of `t` that nothing tracks, and an effect created since, may get a new
 one, so two of them can hold different functions until a write `t` reads gives
 them the same one. Without async mode, every Svelte 5 is supported as before.

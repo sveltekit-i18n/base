@@ -500,6 +500,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   }
 
   constructor(config?: Config.T<ParserParams, ParserOutput>) {
+    this.#owned = $effect.tracking();
+
     if (config) void this.loadConfig(config);
 
     // A constructor may return a substitute object: the instance is folded
@@ -564,16 +566,23 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     return { held, raw: tableOf('raw'), translations: tableOf('translations') };
   }
 
+  /** Whether a reaction made the instance: in async mode a `$derived` that did follows the deriveds it made, never the states. */
+  #owned: boolean;
+
   #followed: Assembled = $derived.by(() => this.#assembled());
 
   /**
    * What `#assembled()` gives, through one derived for a reader that follows
    * it. No other read may take the derived: a server keeps the first value of
    * one created while a component renders, and before Svelte 5.52 of any. It
-   * asks one state of each group instead of every locale's.
+   * asks one state of each group instead of every locale's, and the one every
+   * write replaces, as before Svelte 5.19.8 a `$derived` read outside an
+   * effect is no tracked read, yet follows what it reads.
    */
   get #tables(): Assembled {
-    if ($effect.tracking()) return this.#followed;
+    if ($effect.tracking()) return this.#owned ? this.#assembled() : this.#followed;
+
+    void this.#shown;
 
     return this.#latest && this.#showsWritten() ? this.#latest : this.#assembled();
   }
@@ -653,27 +662,23 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     this.#groups.add(state.group);
   }
 
-  /** The state of `locale`, made on its first write. */
+  /**
+   * The state of `locale`, made on its first write. An effect never follows a
+   * state made while it runs, so one that wrote a locale first follows it
+   * through what the instance was made with: each tracked read takes
+   * `#tables` or `#bound`.
+   */
   #stateOf(locale: Config.Locale): LocaleState {
     const known = this.#locales.get(locale);
 
     if (known) return known;
 
-    const make = () => {
-      const state = new LocaleState(locale, this.#states.length);
+    const state = new LocaleState(locale, this.#states.length);
 
-      this.#locales.set(locale, state);
-      this.#states.push(state);
+    this.#locales.set(locale, state);
+    this.#states.push(state);
 
-      return state;
-    };
-    let state: LocaleState | undefined;
-
-    // An effect never follows a state made while it runs, unless a root of
-    // its own made it. A server runs no root.
-    $effect.root(() => { state = make(); })();
-
-    return state ?? make();
+    return state;
   }
 
   /** What `locale` holds, read without the other locales' states. */
@@ -765,7 +770,11 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     if (known && known.config === config && known.locale === locale && this.#unchanged(fallbacks, known.shown)) return known.t;
 
-    keeper.t = { config, locale, shown: fallbacks.map((source) => this.#heldOf(source)?.version), t: (key, ...params) => this.#translate(this.#locale, key, params) };
+    keeper.t = { config, locale, shown: fallbacks.map((source) => this.#heldOf(source)?.version), t: (key, ...params) => {
+      if ($effect.tracking()) void ((!this.#owned && this.#bound) || this.#tables);
+
+      return this.#translate(this.#locale, key, params);
+    } };
 
     return keeper.t.t;
   }
@@ -801,6 +810,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       t: (key, ...params) => this.#translate(this.#locale, key, params),
       l: (locale, key, ...params) => {
         const [sanitizedLocale = locale] = this.#sanitize(locale);
+
+        if ($effect.tracking()) void this.#tables;
 
         return this.#translate(sanitizedLocale, key, params);
       },

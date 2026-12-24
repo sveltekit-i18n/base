@@ -128,11 +128,19 @@ repositories:
   no write and no untracked read may go through it. `t` is kept beside the
   active locale's tables with the `version` of each table it reads, never
   the table, or two locales that fall back to each other would keep every
-  replaced one alive. A locale's state is made in an `$effect.root()`, since
-  an effect never follows a state made while it runs.
-  `l`, and `t` while no locale is
+  replaced one alive. A locale's state is made plainly on its first write,
+  never in an `$effect.root()`: Svelte keeps a reaction from following a state
+  made while it runs, so one that makes an instance and writes it does not run
+  again for its own writes. One that wrote a locale first in an instance made
+  before it follows that locale through what the constructor made: every
+  tracked read, a call of a held `t` or `l` included, takes a `$derived` of
+  the instance or `#shown`. Async mode has a `$derived` follow the
+  `$derived`s it makes, never the states, so an instance a reaction made
+  (`#owned`) reads its tables without one. `l`, and `t` while no locale is
   active, are accessors over a memo kept with the assembled tables, since
-  `$effect.tracking()` is always true inside a `$derived`: a tracked read
+  `$effect.tracking()` is true inside a `$derived` (before Svelte 5.19.8 not
+  in one read outside an effect, which is why an untracked read of the tables
+  reads `#shown` too): a tracked read
   follows every locale's state, as only those tell a `fork()` that commits
   after a later write, and any other read follows `#shown` alone, so it costs
   the same however many locales are held. All of it holds under Svelte's

@@ -13,7 +13,7 @@ import Readback from '../components/Readback.async.svelte';
 import Search from '../components/Search.async.svelte';
 import Titled from '../components/Titled.async.svelte';
 import { effect } from '../utils/effect.svelte.js';
-import { cell } from '../utils/state.svelte.js';
+import { cell, derived } from '../utils/state.svelte.js';
 
 const valueParser = { parse: (text: any, _params: any, _locale: any, key: string) => (text === undefined ? key : String(text)) };
 const log = { level: 'error' as const };
@@ -596,5 +596,59 @@ describe('`t` under Svelte\'s async batching', () => {
     expect(Object.keys(instance.translations)).toEqual(['en', 'fr', 'de']);
     expect(Object.keys(instance.rawTranslations)).toEqual(['en', 'fr', 'de']);
     expect(instance.locales).toEqual(['en', 'fr', 'de']);
+  });
+
+  it.each<[string, (instance: any, held: any) => unknown]>([
+    ['translations', (instance) => instance.translations.en.greeting],
+    ['rawTranslations', (instance) => instance.rawTranslations.en.greeting],
+    ['l', (instance) => instance.l('en', 'greeting')],
+    ['a destructured l', (_, { l }) => l('en', 'greeting')],
+  ])('keeps the instance a derived made as it read `%s`, once a locale is written', (_, read) => {
+    let made = 0;
+    const holder = derived(() => {
+      const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+      const held = untrack(() => ({ l: instance.l, t: instance.t }));
+
+      made += 1;
+      read(instance, held);
+
+      return { instance, held };
+    });
+    const seen: unknown[] = [];
+    const stop = effect(() => { seen.push(read(holder.current.instance, holder.current.held)); });
+
+    flushSync();
+    holder.current.instance.addTranslations({ en: { greeting: 'Hi' } });
+    flushSync();
+    stop();
+
+    expect(made).toBe(1);
+    expect(seen).toEqual(['Hello', 'Hi']);
+  });
+
+  it('keeps the instance a derived made and hydrated as it called a destructured `t`, once its locale is written', () => {
+    let made = 0;
+    const holder = derived(() => {
+      const instance = new i18n({ parser: valueParser, log });
+
+      made += 1;
+      instance.hydrate({ translations: { en: { greeting: 'Hello' } }, locale: 'en', route: '/' });
+
+      const t = untrack(() => instance.t);
+
+      t('greeting');
+
+      return { instance, t };
+    });
+    const seen: unknown[] = [];
+    const stop = effect(() => { seen.push(holder.current.t('greeting')); });
+
+    flushSync();
+    holder.current.instance.addTranslations({ en: { greeting: 'Hi' } });
+    flushSync();
+    stop();
+
+    expect(made).toBe(1);
+    expect(seen).toEqual(['Hello', 'Hi']);
   });
 });
