@@ -25,11 +25,15 @@
   "imports": {
     "#kit-env": {
       "browser": "./dist/kit/env.browser.js",
-      "default": "./dist/kit/env.js"
+      "default": {
+        "default": "./dist/kit/env.js"
+      }
     },
     "#kit-server": {
       "browser": "./dist/kit/backend.browser.js",
-      "default": "./dist/kit/backend.js"
+      "default": {
+        "default": "./dist/kit/backend.js"
+      }
     }
   },
   "scripts": {
@@ -79,7 +83,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@stylistic/eslint-plugin": "^6.1.0",
-    "@sveltejs/package": "^2.5.8",
+    "@sveltejs/package": "^3.0.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^26.6.12",
     "devalue": "^6.0.4",

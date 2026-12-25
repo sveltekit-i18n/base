@@ -542,7 +542,10 @@ repositories:
   `data.i18n`, `use()` and `get()` hand out what the extensions make of it. The server
   half and `BROWSER` resolve through the `imports` map (`#kit-server`,
   `#kit-env`) by the `browser` condition, so the exports are annotated from
-  `kit/types.ts`, never inferred through a `#kit-*` module. No shipped path
+  `kit/types.ts`, never inferred through a `#kit-*` module. The map nests its
+  `default` targets (`"default": { "default": … }`): `svelte-package` 3 and
+  later rewrite a `#` import whose `default` is a plain path to that path in
+  `dist/`, which drops the `browser` half. No shipped path
   reads as a server-only or a remote module to SvelteKit, which judges a
   module by its path once the package's real path lies outside the app root's
   `node_modules` — within the app root for a server-only module (a vendored
