@@ -17,3 +17,10 @@ export const deep = <T>(initial: T): { current: T } => {
     set current(value: T) { current = value; },
   };
 };
+
+/** A `$derived` of `read`, as an app may keep one in a module. */
+export const derived = <T>(read: () => T): { readonly current: T } => {
+  const current = $derived.by(read);
+
+  return { get current() { return current; } };
+};

@@ -1,3 +1,4 @@
+import { I18n } from '@sveltekit-i18n/base';
 import * as kit from '@sveltekit-i18n/base/kit';
 import { expect, it } from 'vitest';
 
@@ -30,6 +31,24 @@ it('the server load', async () => {
   expect([i18n.locale, Object.keys(i18n.translations?.cs ?? {}).length]).toEqual(['cs', KEYS / 20]);
 
   record(`the server load, a page render (${n(KEYS)} keys)`, 'time', 'ms', await timeAsync(() => load(event())));
+}, 600_000);
+
+// A server runs a derived on every read of it, which `t` and a table read whole are.
+it('t, l and the tables on the server', async () => {
+  const i18n = new I18n({ parser, log, fallbackLocale: 'l1', translations: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`l${index}`, { ns: { key: 'v' } }])) });
+
+  await i18n.loadTranslations('l0', '/');
+  expect([i18n.t('ns.key'), i18n.l('l199', 'ns.key')]).toEqual(['v', 'v']);
+
+  const micro = (fn: () => void) => 1_000 * time(fn, { inner: 2_000 });
+
+  record('t on the server, a hit beside 200 locales', 'time', 'µs', micro(() => i18n.t('ns.key')));
+  record('l on the server, a hit beside 200 locales', 'time', 'µs', micro(() => i18n.l('l199', 'ns.key')));
+
+  let writes = 0;
+
+  record('translations on the server, read whole beside 200 locales', 'time', 'µs', micro(() => i18n.translations));
+  record('addTranslations on the server, a key of one locale beside 200 locales', 'time', 'µs', 1_000 * time(() => i18n.addTranslations({ l5: { ns: { [`k${writes++ % 50}`]: 'v' } } }), { inner: 200 }));
 }, 600_000);
 
 it('the negotiation', async () => {

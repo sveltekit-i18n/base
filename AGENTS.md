@@ -43,7 +43,7 @@ repositories:
 | Build | `svelte-package` → `dist/` (per-file ESM + `.d.ts`; rune modules ship UNCOMPILED) |
 | Tests | Vitest + `vite-plugin-svelte` (compiles `.svelte.ts` and the test components), environment `node` (`happy-dom` for `kit.spec.ts`); every suite runs twice, the rune modules compiled for the server and for the client (which also resolves with the `browser` condition, so `svelte` runs effects and `#kit-*` picks the browser half), except `async.spec.ts`, which runs only in a third project, `async`: a client compile in `happy-dom` that compiles the `*.async.svelte` components with `experimental.async`; each project aliases the `#kit-*` imports to the source it runs, and `tsconfig.json` maps them with `paths` |
 | Lint | ESLint 10 flat config (`eslint.config.js`): typescript-eslint 8 type-checked + `@stylistic` + `import-x/no-extraneous-dependencies` |
-| Runtime peer | `svelte >=5` (runes; no `svelte/store`) |
+| Runtime peer | `svelte >=5` (runes; no `svelte/store`); Svelte's async mode (`experimental.async`, `fork()`) is supported from Svelte 5.58.1 |
 | CI | `.github/workflows/matrix.yml` — the family's test matrix, which every repository's `tests.yml` calls (`uses: sveltekit-i18n/base/.github/workflows/matrix.yml@master`) with its own commands: the suite on Ubuntu on Node 22, 24 and 26, on Bun and on Deno; a smoke test on macOS (Intel, `macos-26-intel`, as GitHub often finds no Apple silicon runner) and on Windows (Node 24: the install, the build and, where the caller names one, its `smoke` command, which proves the package imports and runs one basic pass there), which a pull request leaves out, so it runs on a push to `master` and on a release, and whose macOS jobs queue one at a time per repository (`concurrency` with `queue: max`), as GitHub runs at most 5 in the organization and cancels what it cannot place; on a push a caller runs them apart, from a `platforms.yml` of its own that calls its `tests.yml` with `legs: platforms`, while `tests.yml` passes `legs: linux` on a push, so a job GitHub finds no runner for leaves the `Tests` badge, which the npm page shows, alone; a TypeScript 5.9 and a TypeScript 7 leg on Ubuntu, beside the lockfile's 6, after a build on the lockfile's (5.9 is the last 5.x, for the declarations sveltekit-i18n's docs promise from 5.4; 7, without a compiler API, runs only what calls the `tsc` binary); and ESLint without `--fix`. This repository calls it by path, so its own pull request runs a change to it; a change reaches every other repository the moment it merges, so it is also run from a pull request of a caller that points at the branch (`@<branch>`) before it merges; a pull request runs no macOS or Windows smoke test, so a change to those is run by dispatching `tests.yml` on the branch. `.github/workflows/tests.yml` — this package's commands, and `platforms.yml`, its smoke tests on a push (the suite and `test:dist`; the smoke test runs `dist.spec.ts`, the shipped artifact; 7 compiles the registry, the strict and the declarations programs); `bench.yml` — the benchmark of a pull request against its base, re-run by `bench-label.yml` when its `bench-accepted` label changes |
 
 ## Commands
@@ -104,10 +104,35 @@ repositories:
 ## Architecture you must respect
 
 - **Runes-based core.** All state lives as `$state`/`$derived` class fields in
-  `src/I18n.svelte.ts` (the config and both tables as `$state.raw`: each is
-  replaced whole, and deep state would hand proxies to loaders, `preprocess`
-  and `snapshot()` in the browser) — a `.svelte.ts` module compiled by the CONSUMER's
-  bundler, not at publish time. The public surface is one reactive instance:
+  `src/I18n.svelte.ts` (the config as `$state.raw`, and both tables as a
+  `$state.raw` per locale the config names as the instance is made, `#named`
+  — the loaders' locales and those of `translations` — beside one that every
+  other locale shares, `#others`). Of two batches' writes to one signal
+  Svelte keeps the later one, so in a single state a write to one locale
+  would replace what a `fork()` wrote to another; two locales the config does
+  not name still meet that way, which the docs state. Every one of those
+  states is made in the constructor: a reaction never follows a state made
+  while it runs, so one made on a locale's first write would leave an effect
+  that wrote it without its changes. `#shown`, a state too, holds both tables
+  whole as the last write left them, and is replaced by every write. A
+  tracked read of a table whole follows every part, as only those tell a
+  `fork()` that commits after a later write, and assembles the tables again
+  where a part holds something else; an untracked one gives what the last
+  write left (`#settled`) after reading `#shown` alone, so it costs the same
+  however many locales are held. A call of `t` or `l` reads its locale's part,
+  and a fallback's only for a key the locale lacks. `t`'s identity follows
+  the parts of the active locale and its fallbacks alone, since a `t` a write
+  to another locale changed would hold back every later batch that awaits
+  it; `l`'s, and `t`'s while no locale is active, follows `#shown` alone, as
+  each read of a `$derived` outside an effect checks all it follows. No
+  `$derived` stands between a read and the tables: the server memoizes one
+  made during a render (before Svelte 5.52 any), and one made in a component
+  stops with it. All of it holds under Svelte's async mode
+  (`experimental.async`, `fork()`) from Svelte 5.58.1; on an earlier Svelte
+  nothing is promised under async mode, and nothing in the core exists for
+  one. Deep state would hand proxies to loaders, `preprocess` and
+  `snapshot()` in the browser) — a `.svelte.ts` module compiled by the
+  CONSUMER's bundler, not at publish time. The public surface is one reactive instance:
   properties (`locale`, `locales`, `loading`, `initialized`, `translations`,
   `rawTranslations`), reactive functions (`t`, `l`), `fallbackLocales`, which
   is reactive when called, promise-returning
@@ -1201,7 +1226,10 @@ not RCE/XSS.
   spec's module graph, so the other specs keep running without it. Such a case
   asserts the settled state — the text inside an `await` and outside it, or
   what an effect last saw — once the gate it held is released, waiting on it
-  with `vi.waitFor`, never on a timer.
+  with `vi.waitFor`, never on a timer. It passes on the lockfile's Svelte and
+  on 5.58.1, the first Svelte async mode is supported on, which the suite
+  does not install: run the `async` project there too, in a copy of the tree
+  (`npm i --no-save svelte@5.58.1`), never by changing the lockfile.
 - A type test that needs a registration in `SvelteKitI18n.Register` goes to
   `tests/types/registry/`, never into the main program: a registration types
   every schema-less instance in the program it is part of, the suite's

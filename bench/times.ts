@@ -2,6 +2,7 @@ import { I18n } from '@sveltekit-i18n/base';
 import type { Config } from '@sveltekit-i18n/base';
 import { expect, it } from 'vitest';
 
+import { effect } from '../tests/utils/effect.svelte.js';
 import { collect, time, timeAsync } from './collect.js';
 import { key, loaders, log, n, navigate, parser, table } from './data.js';
 
@@ -48,6 +49,26 @@ it('t and l', async () => {
 
   expect(rejected.l('qqq_x', 'ns.key')).toBe('v');
   record('l, a hit in a locale Intl rejects', 'time', 'µs', micro(() => rejected.l('qqq_x', 'ns.key')));
+
+  // A call reads its own locales' tables, so the others it is held beside cost it nothing.
+  const wide = new I18n({ parser, log, fallbackLocale: 'l1', translations: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`l${index}`, { ns: { key: 'v' } }])) });
+
+  await wide.loadTranslations('l0', '/');
+  expect([wide.t('ns.key'), wide.l('l199', 'ns.key')]).toEqual(['v', 'v']);
+  record('t, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
+  record('l, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
+
+  // An effect follows what it reads, which a read outside one does not.
+  effect(() => {
+    record('t in an effect, a hit beside 200 locales', 'time', 'µs', micro(() => wide.t('ns.key')));
+    record('l in an effect, a hit beside 200 locales', 'time', 'µs', micro(() => wide.l('l199', 'ns.key')));
+    record('translations in an effect, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));
+  })();
+
+  let writes = 0;
+
+  record('translations, read whole beside 200 locales', 'time', 'µs', micro(() => wide.translations));
+  record('addTranslations, a key of one locale beside 200 locales', 'time', 'µs', 1_000 * time(() => wide.addTranslations({ l5: { ns: { [`k${writes++ % 50}`]: 'v' } } }), { inner: 200 }));
 }, TIMEOUT);
 
 it('enumerating a table', async () => {

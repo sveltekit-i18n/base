@@ -10,6 +10,29 @@ export const hasOwn = (obj: any, key: PropertyKey): boolean => obj != null && Ob
 // property, otherwise undefined. Centralizes the prototype-safe table lookup.
 export const read = <T = any>(obj: any, key: PropertyKey): T | undefined => (hasOwn(obj, key) ? obj[key] : undefined);
 
+/** What the parser makes of `text`, the message `key` holds in `locale`. */
+export const interpolate = <P extends Parser.Params = Parser.Params, O = Parser.Output>(
+  config: Pick<Config.T<P, O>, 'parser'> | undefined,
+  locale: Translations.Locales[number],
+  key: string,
+  params: Parser.Params,
+  text: any,
+): Translations.Translated<O> => {
+  const parser = config?.parser;
+
+  if (!parser || typeof parser.parse !== 'function') {
+    // Reached on every call while no parser is set (e.g. before config loads),
+    // so keep it at debug to avoid flooding logs on the render path.
+    logger.debug(`No parser configured. Returning raw value for '${key}' key.`);
+
+    return text;
+  }
+
+  // A key schema narrows the rest params to one key's payload — still a `P`,
+  // but no longer provably so once the tuple has been rebuilt.
+  return parser.parse(text, params as P, locale, key);
+};
+
 export const translate = <P extends Parser.Params = Parser.Params, O = Parser.Output>(
   config: Pick<Config.T<P, O>, 'parser' | 'fallbackLocale' | 'fallbackValue'> | undefined,
   locale: Translations.Locales[number] | undefined,
@@ -56,19 +79,7 @@ export const translate = <P extends Parser.Params = Parser.Params, O = Parser.Ou
     return key;
   }
 
-  const parser = config?.parser;
-
-  if (!parser || typeof parser.parse !== 'function') {
-    // Reached on every call while no parser is set (e.g. before config loads),
-    // so keep it at debug to avoid flooding logs on the render path.
-    logger.debug(`No parser configured. Returning raw value for '${key}' key.`);
-
-    return text;
-  }
-
-  // A key schema narrows the rest params to one key's payload — still a `P`,
-  // but no longer provably so once the tuple has been rebuilt.
-  return parser.parse(text, params as P, locale, key);
+  return interpolate<P, O>(config, locale, key, params, text);
 };
 
 // `Intl.Collator.supportedLocalesOf` is comparatively expensive and locales

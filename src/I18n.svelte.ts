@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 
-import { addReplacedKeys, cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeReplacing, mergeTranslations, mergeWithout, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
+import { addReplacedKeys, cachedBy, capturesParams, dotNotates, fallbackLocalesOf, fetchTranslation, hasOwn, interpolate, listedForAll, loaderName, localeLoaders, maskOutputKeys, maskTranslations, mergeFetched, mergeReplacing, mergeTranslations, mergeWithout, omitProtoKeys, paramsSignature, read, reportInitLocale, resolveLoaders, routeLoaders, routeParams, sanitizeSelection, sanitizerFactory, sanitizeTranslationLocales, selectLocale, serialize, servedLocales, toDotNotation, translate, unique, withoutBasePath } from './utils.js';
 import type { ControlFlow, Delivery, Fetched, LoadRequest } from './utils.js';
 import { logError, logger, loggerFactory, setLogger } from './logger.js';
 
@@ -12,6 +12,30 @@ type NamespaceRecords = Translations.LocaleIndexed<Loader.Key[]>;
 
 /** `rawTranslations` and `translations`, which change together. */
 type Tables = { raw: Translations.SerializedTranslations; translations: Translations.SerializedTranslations };
+
+/** What both tables hold for one locale. */
+type LocaleTables = { raw: Translations.Input | undefined; translations: Translations.Input | undefined };
+
+/**
+ * Both tables whole: as a write left them, or `assembled` for a view that
+ * shows other parts than that write. `held` is what each part held then, by
+ * its position.
+ */
+type Whole = Tables & { held: unknown[]; assembled?: Whole };
+
+/** A part of the tables with a state of its own. */
+class Part<Held> {
+  held = $state.raw<Held | undefined>(undefined);
+
+  /** What was last written to `held`, whichever view shows it. */
+  written: Held | undefined = undefined;
+
+  constructor(readonly position: number) {}
+
+  write(next: Held | undefined): void {
+    this.held = this.written = next;
+  }
+}
 
 /**
  * What the next trigger asks the loaders for: the params `signatures` names,
@@ -295,9 +319,29 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   #route = $state<string | undefined>(undefined);
 
-  #rawTranslations = $state.raw<Translations.SerializedTranslations>({});
+  /**
+   * The tables of the locales the config named as the instance was made, a
+   * state per locale: Svelte keeps the later of two batches' writes to one
+   * state alone, so a write to a locale has to meet none to another. Every
+   * state is made in the constructor, since an effect never follows one made
+   * while it runs, so the locales are fixed there.
+   */
+  #named: ReadonlyMap<Config.Locale, Part<LocaleTables>> | undefined;
 
-  #translations = $state.raw<Translations.SerializedTranslations>({});
+  /** The tables of every other locale, which share a state, and never those of a named one. */
+  #others = new Part<Tables>(0);
+
+  /** `#others` and the parts of `#named`, each at its `position`. */
+  #parts: Part<unknown>[] = [this.#others];
+
+  /** Both tables as the last write left them: a state, so the view of a `fork()` that wrote has its own. */
+  #shown = $state.raw<Whole>({ held: [], raw: {}, translations: {} });
+
+  /** What `#shown` was last written to, whichever view shows it. */
+  #last: Whole | undefined;
+
+  /** Both tables for a view that shows `#last`, once they are known. */
+  #settled: Whole | undefined;
 
   /** Replaced immutably on every change so `loading` recomputes. */
   #pending = $state<ReadonlySet<Promise<void>>>(new Set());
@@ -425,6 +469,8 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
   constructor(config?: Config.T<ParserParams, ParserOutput>) {
     if (config) void this.loadConfig(config);
 
+    this.#named ??= new Map();
+
     // A constructor may return a substitute object: the instance is folded
     // through `config.extensions` left to right, so `new I18n(config)`
     // evaluates to the last extension's output. The extensions run after the
@@ -448,6 +494,107 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   set locale(value: Config.LocaleInput<LocaleUnion> | undefined) {
     if (value) void this.setLocale(value);
+  }
+
+  /**
+   * Both tables of every locale, the same objects until one of them changes.
+   * A tracked read follows every part, as only those tell a `fork()` that
+   * commits after a later write; any other takes what the last write left.
+   */
+  get #tables(): Whole {
+    const untracked = this.#untracked;
+
+    if (untracked) return untracked;
+
+    const shown = this.#shown;
+    const tables = [shown, shown.assembled].find((known) => known && this.#holds(known)) ?? (shown.assembled = this.#assemble(shown));
+
+    if (!this.#settled && shown === this.#last && this.#parts.every((part) => part.held === part.written)) this.#settled = tables;
+
+    return tables;
+  }
+
+  /** Both tables for a read nothing tracks, in a view that shows what the last write left. */
+  get #untracked(): Whole | undefined {
+    return this.#settled && !$effect.tracking() && this.#shown === this.#last ? this.#settled : undefined;
+  }
+
+  /** Whether each part holds what it held for `known`. */
+  #holds(known: Whole): boolean {
+    return this.#parts.every((part, position) => part.held === known.held[position]);
+  }
+
+  /** Both tables from what each part holds, the locales in the order `shown` has them. */
+  #assemble(shown: Whole): Whole {
+    const others = this.#others.held;
+    const tableOf = (name: 'raw' | 'translations') => Object.fromEntries(
+      unique([...Object.keys(shown[name]), ...this.#named?.keys() ?? [], ...Object.keys(others?.[name] ?? {})]).flatMap((locale) => {
+        const part = this.#named?.get(locale);
+        const table = part ? part.held?.[name] : read<Translations.Input>(others?.[name], locale);
+
+        return table === undefined ? [] : [[locale, table]];
+      }),
+    );
+
+    return { held: this.#parts.map((part) => part.held), raw: tableOf('raw'), translations: tableOf('translations') };
+  }
+
+  /**
+   * Writes the tables of each of `locales`, the only ones `tables` may
+   * change from `shown`, the tables as the caller read them, and of each
+   * locale that shares a table with one: a custom `preprocess` may hand back
+   * one object for two locales, changed in place.
+   */
+  #write({ raw, translations }: Tables, shown: Whole, locales: Config.Locale[]): void {
+    const changed = locales.filter((locale) => read(shown.raw, locale) !== read(raw, locale) || read(shown.translations, locale) !== read(translations, locale));
+
+    if (!changed.length) return;
+
+    if (typeof this.#config?.preprocess === 'function') {
+      const tables = new Set(changed.flatMap((locale) => [read(shown.translations, locale), read(translations, locale)]));
+
+      changed.push(...Object.keys(translations).filter((locale) => !changed.includes(locale) && tables.has(read(translations, locale))));
+    }
+
+    const held = this.#parts.map((_, position) => shown.held[position]);
+    const show = <Held>(part: Part<Held>, next: Held | undefined) => {
+      part.write(next);
+      held[part.position] = next;
+    };
+
+    changed.forEach((locale) => {
+      const part = this.#named?.get(locale);
+      const next: LocaleTables = { raw: read(raw, locale), translations: read(translations, locale) };
+
+      if (part) show(part, next.raw === undefined && next.translations === undefined ? undefined : next);
+    });
+
+    if (changed.some((locale) => !this.#named?.has(locale))) show(this.#others, { raw: this.#unnamed(raw), translations: this.#unnamed(translations) });
+
+    const whole: Whole = { held, raw, translations };
+
+    this.#settled = this.#settled === shown ? whole : undefined;
+    this.#shown = this.#last = whole;
+  }
+
+  /** What `table` holds for the locales `#others` keeps. */
+  #unnamed(table: Translations.SerializedTranslations): Translations.SerializedTranslations {
+    return this.#named?.size ? Object.fromEntries(Object.entries(table).filter(([locale]) => !this.#named?.has(locale))) : table;
+  }
+
+  /** The table of `locale`, read without the other named locales' states. */
+  #tableOf(locale: Config.Locale): Translations.Input | undefined {
+    const part = this.#named?.get(locale);
+
+    return part ? part.held?.translations : read<Translations.Input>(this.#others.held?.translations, locale);
+  }
+
+  get #rawTranslations(): Translations.SerializedTranslations {
+    return this.#tables.raw;
+  }
+
+  get #translations(): Translations.SerializedTranslations {
+    return this.#tables.translations;
   }
 
   get translations(): Translations.SerializedTranslations {
@@ -498,21 +645,30 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * Translates `key` for the active locale. Reactive on two levels: the
    * returned function reads the tables at CALL time, so a destructured `t`
    * keeps translating against live state, and its identity is refreshed
-   * whenever the config, the tables or the locale change, so merely holding
-   * the reference is tracked too.
+   * whenever the config, the locale or a table it reads changes — the active
+   * locale's and its fallbacks', or any while no locale is active — so merely
+   * holding the reference is tracked too. A write to another locale leaves it
+   * alone: a batch that wrote one would otherwise hold back every later batch
+   * that awaits `t`.
    */
   t: Translations.TranslationFunction<ParserParams, ParserOutput, TranslationSchema> = $derived.by(() => {
+    const locale = this.#locale;
+
     void this.#config;
-    void this.#translations;
-    void this.#locale;
+
+    if (locale === undefined) void this.#shown;
+    else [locale, ...this.#fallbacks(locale)].forEach((source) => void this.#tableOf(source));
 
     return (key, ...params) => this.#translate(this.#locale, key, params);
   });
 
-  /** Like `t`, for an explicit locale. */
+  /**
+   * Like `t`, for an explicit locale. Its identity is refreshed whenever the
+   * config changes or a table is written.
+   */
   l: Translations.LocalTranslationFunction<ParserParams, ParserOutput, TranslationSchema, LocaleUnion> = $derived.by(() => {
     void this.#config;
-    void this.#translations;
+    void this.#shown;
 
     return (locale, key, ...params) => {
       const [sanitizedLocale = locale] = this.#sanitize(locale);
@@ -586,6 +742,14 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     });
 
     windowedLocales.set(loaders, windowed);
+
+    if (!this.#named) {
+      const locales = unique([...loaders.map(({ locale }) => locale), ...Object.keys(translations ?? {}).map((locale) => sanitize(locale)[0] ?? locale)]);
+      const parts = locales.map((locale, index) => [locale, new Part<LocaleTables>(index + 1)] as const);
+
+      this.#named = new Map(parts);
+      this.#parts.push(...parts.map(([, part]) => part));
+    }
 
     // A reconfiguration can swap loaders or cache policy — bookkeeping from
     // the previous config must not suppress the new loaders.
@@ -1020,8 +1184,10 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     // record of their namespace would suppress the part the payload lacks.
     const stripped = new Map<Config.Locale, string[]>();
 
+    const raw = this.#rawTranslations;
+
     const translations = locales.reduce<Translations.SerializedTranslations>((acc, locale) => {
-      const data = read(this.#rawTranslations, locale);
+      const data = read(raw, locale);
 
       if (!data) return acc;
 
@@ -1128,22 +1294,28 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   #translate(locale: Config.Locale | undefined, key: string, params: Parser.Params): Translations.Translated<ParserOutput> {
     const config = this.#config;
-    const translations = this.#translations;
     const fallbackLocale = config?.fallbackLocale;
-    const table = locale ? read<Translations.Input>(translations, locale) : undefined;
-    const fallbackTable = typeof fallbackLocale === 'object'
-      ? this.#fallbackTable(config, translations, locale, key, table)
-      : fallbackLocale ? read<Translations.Input>(translations, fallbackLocale) : undefined;
+    const table = locale ? this.#tableOf(locale) : undefined;
 
-    return translate<ParserParams, ParserOutput>(config, locale, key, params, table, fallbackTable);
+    if (!locale || !key) return translate<ParserParams, ParserOutput>(config, locale, key, params, table, undefined);
+
+    const text = read(table, key);
+
+    // A hit reads no other locale's state.
+    if (text !== undefined) return interpolate<ParserParams, ParserOutput>(config, locale, key, params, text);
+
+    const fallbackTable = typeof fallbackLocale === 'object'
+      ? this.#fallbackTable(config, locale, key)
+      : fallbackLocale && fallbackLocale !== locale ? this.#tableOf(fallbackLocale) : undefined;
+
+    // `table` lacks the key, so `translate` gets none to read it in again.
+    return translate<ParserParams, ParserOutput>(config, locale, key, params, undefined, fallbackTable);
   }
 
   // The table of the first locale a map lists for `locale` that holds `key`,
   // or else of the first it lists. A miss is logged here, where the list is,
   // and not again by `translate`.
-  #fallbackTable(config: HeldConfig<ParserParams, ParserOutput> | undefined, translations: Translations.Input, locale: Config.Locale | undefined, key: string, table: Translations.Input | undefined): Translations.Input | undefined {
-    if (!locale || !key || read(table, key) !== undefined) return undefined;
-
+  #fallbackTable(config: HeldConfig<ParserParams, ParserOutput> | undefined, locale: Config.Locale, key: string): Translations.Input | undefined {
     const known = this.#fallbacksIn(config, locale);
     const { fallbacks } = known;
 
@@ -1158,11 +1330,18 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
     logger.debug(`No translation provided for '${key}' key in locale '${locale}'. Trying ${listed}.`);
 
-    const holder = fallbacks.find((member) => read(read<Translations.Input>(translations, member), key) !== undefined);
+    let first: Translations.Input | undefined;
 
-    if (holder === undefined) logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}': ${listed}.`);
+    for (let position = 0; position < fallbacks.length; position += 1) {
+      const table = this.#tableOf(fallbacks[position]);
 
-    return read<Translations.Input>(translations, holder ?? fallbacks[0]);
+      if (read(table, key) !== undefined) return table;
+      if (!position) first = table;
+    }
+
+    logger.debug(`No translation provided for '${key}' key in the fallback of '${locale}': ${listed}.`);
+
+    return first;
   }
 
   // The last list read, and its names once a log line quoted them: a locale
@@ -1351,14 +1530,14 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       .filter(({ loader }) => this.#deliveries.has(loader))
       .map(({ loader }) => loader);
 
+    const shown = this.#tables;
     const { raw, translations } = replaced.length
-      ? this.#rebuilt(deliveries, replaced)
-      : this.#merged({ raw: this.#rawTranslations, translations: this.#translations }, serialize(deliveries.map(({ loader, data }) => ({ ...loader, data }))));
+      ? this.#rebuilt(shown, deliveries, replaced)
+      : this.#merged(shown, serialize(deliveries.map(({ loader, data }) => ({ ...loader, data }))));
 
     deliveries.forEach((delivery) => this.#record(delivery));
 
-    this.#rawTranslations = raw;
-    this.#translations = translations;
+    this.#write({ raw, translations }, shown, unique(deliveries.map(({ loader }) => loader.locale)));
     this.#stamp(deliveries.map(({ loader }) => loader));
   }
 
@@ -1372,7 +1551,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
    * renamed the keys that would have to go and that table is what
    * `preprocess` makes of the raw one.
    */
-  #rebuilt(deliveries: Delivery[], replaced: Loader.Resolved[]): Tables {
+  #rebuilt(shown: Tables, deliveries: Delivery[], replaced: Loader.Resolved[]): Tables {
     const delivered = new Set(deliveries.map(({ loader }) => loader));
 
     // The namespaces replaced, by locale, so each table is rebuilt once
@@ -1395,7 +1574,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       ...deliveries.filter(({ loader }) => isReplaced(loader)),
     ];
 
-    let raw = this.#rawTranslations;
+    let { raw } = shown;
 
     replacedIn.forEach((namespaces, locale) => {
       const dropped = namespacesOf(namespaces);
@@ -1404,7 +1583,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     });
 
     const derived = Array.from(replacedIn.keys());
-    const seeded = this.#merged({ raw, translations: this.#translations }, this.#externalOf(replaced), derived);
+    const seeded = this.#merged({ raw, translations: shown.translations }, this.#externalOf(replaced), derived);
     const merged = this.#merged(seeded, serialize([
       ...deliveries.filter(({ loader }) => !isReplaced(loader)),
       ...rebuilt,
@@ -1619,10 +1798,9 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
 
   /** Merges data keyed by sanitized locales into both tables. */
   #mergeTranslations(sanitized: Translations.SerializedTranslations): void {
-    const { raw, translations } = this.#merged({ raw: this.#rawTranslations, translations: this.#translations }, sanitized);
+    const shown = this.#tables;
 
-    this.#rawTranslations = raw;
-    this.#translations = translations;
+    this.#write(this.#merged(shown, sanitized), shown, Object.keys(sanitized));
   }
 
   /**
@@ -2508,6 +2686,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     const active = this.#locale === undefined ? [] : [this.#locale, ...this.#fallbacks(this.#locale)];
     const tablesOf = (locale: Config.Locale) => (active.includes(locale) ? active : [locale]);
     const shown = new Map<Config.Locale, Set<string>>();
+    const raw = this.#rawTranslations;
 
     const shownIn = (locale: Config.Locale) => {
       let found = shown.get(locale);
@@ -2515,7 +2694,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
       if (!found) {
         const loaders = fresh.filter(({ loader }) => loader.locale === locale).map(({ loader }) => loader);
 
-        found = new Set(tablesOf(locale).flatMap((held) => [...namespacesIn(read<object>(this.#rawTranslations, held), loaders)]));
+        found = new Set(tablesOf(locale).flatMap((held) => [...namespacesIn(read<object>(raw, held), loaders)]));
         shown.set(locale, found);
       }
 
@@ -2523,7 +2702,7 @@ class I18nCore<ParserParams extends Parser.Params = any, ParserOutput = string, 
     };
 
     const heldAbove = (locale: Config.Locale, namespace: string) => tablesOf(locale).some((held) => {
-      const table = read<object>(this.#rawTranslations, held);
+      const table = read<object>(raw, held);
 
       if (!table) return false;
 

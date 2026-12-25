@@ -1991,9 +1991,12 @@ export const i18n = new I18n(config);
 Do not destructure value properties off the instance — a destructured value is
 a one-time snapshot. `t` and `l` are functions and stay reactive even when
 destructured, because their tracked reads happen at call time. Their identity
-is refreshed whenever the config, the translations or the locale change, so a
-component that only holds the reference — passing `t` to a child, say — is
-tracked as well. To use destructured value reads in a component, destructure
+is refreshed whenever what they read changes — for `t` the config, the locale
+and the tables of the active locale and its fallbacks, or every table while
+no locale is active; for `l` the config and every table, never the locale,
+which it is called with — so a component that only holds the reference —
+passing `t` to a child, say — is tracked as well. To use destructured value
+reads in a component, destructure
 through `$derived` — each binding then stays in sync with the instance:
 
 ```svelte
@@ -2005,6 +2008,21 @@ through `$derived` — each binding then stays in sync with the instance:
 
 {#if loading}Loading…{:else}{locale}{/if}
 ```
+
+Svelte's experimental async mode (`experimental.async`: an `await` in a
+component, `fork()`) is supported from Svelte 5.58.1. A write to the tables of
+one locale the config names — a loader's `locale`, or a key of
+`translations` — and a write to another's are then independent: a `fork()`
+that wrote one keeps it when it commits after the other landed, and a write
+to a locale `t` does not read leaves `t`'s identity, and whatever awaits it,
+alone. Two writes to the same locale are ordered as Svelte orders them, the
+later one kept. The locales the config did not name as the instance was
+created, those only `addTranslations()`, `hydrate()` or a later `loadConfig()`
+brought, count as one locale here: of two batches that wrote two of them, the
+later write is kept alone, so name a locale in the config to keep it apart.
+Once a `fork()` commits after a later write to another locale, what calls `l`
+shows what it wrote, while an effect that only holds `l` without calling it
+does not re-run. Without async mode, every Svelte 5 is supported as before.
 
 ---
 
@@ -5169,6 +5187,19 @@ A 3.6 config loads in 3.7 as it is. What behaves differently:
   showed those its source held at the navigation. To run it in the browser
   again, state a [`cache`](#cache-optional) on it: a number of milliseconds, or
   `false`.
+- **Svelte's experimental async mode needs Svelte 5.58.1 or later.** An app
+  that sets `experimental.async` on Svelte 5.58.0 or earlier moves to 5.58.1
+  or later. On an earlier Svelte a write made in a `fork()`, or while another
+  batch waits, may be lost, or land without refreshing what follows it, also
+  in cases that worked in 3.6 (see
+  [Instance Properties and Methods](#instance-properties-and-methods)). The
+  peer range stays `svelte >=5`, and an app without async mode runs on every
+  Svelte 5 as before.
+- **A write to a locale `t` does not read leaves `t` alone.** With or without
+  async mode, an effect that only reads `t` re-runs when a table `t` reads
+  changes — the active locale's or a fallback's — and no longer after a write
+  to another locale: with `en`, `de` and `fr` loaded and `en` active,
+  `addTranslations({ fr: … })` re-ran it once in 3.6 and runs it no more.
 
 ### New
 

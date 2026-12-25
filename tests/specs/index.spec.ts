@@ -1,4 +1,5 @@
 import * as devalue from 'devalue';
+import { render } from 'svelte/server';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import i18n from '../../src/index.js';
 import type { Config, Extension, I18n, Loader, Matcher, Parser, Schema, Snapshot, Translations } from '../../src/index.js';
@@ -7,8 +8,9 @@ import { capturesParams, configLocales, maskOutputKeys, maskTranslations, matchL
 import * as publicUtils from '../../src/exports/utils.js';
 import type { DotNotation } from '../../src/exports/utils.js';
 import { CONFIG, getTranslations } from '../data/index.js';
-import { effect, effectsRun, flushSync } from '../utils/effect.svelte.js';
-import { filterTranslationKeys } from '../utils/index.js';
+import { effect, effectsRun, flushSync, root } from '../utils/effect.svelte.js';
+import { derived } from '../utils/state.svelte.js';
+import { collectGarbage, filterTranslationKeys } from '../utils/index.js';
 
 const TRANSLATIONS = getTranslations();
 
@@ -3100,6 +3102,24 @@ describe('i18n instance', () => {
     expect(() => instance.l('en', 'common.key')).not.toThrow();
   });
 
+  it.skipIf(!effectsRun)('leaves the `t` identity alone when a locale it does not read is written', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'en', translations: { en: { greeting: 'Hello' }, cs: { greeting: 'Ahoj' }, de: { greeting: 'Hallo' } } });
+
+    await instance.loadTranslations('cs', '/');
+
+    const { t, l } = instance;
+
+    instance.addTranslations({ de: { farewell: 'Tschüss' } });
+
+    expect(instance.t).toBe(t);
+    expect(instance.l).not.toBe(l);
+
+    instance.addTranslations({ en: { farewell: 'Bye' } });
+
+    expect(instance.t).not.toBe(t);
+    expect(instance.t('farewell')).toBe('Bye');
+  });
+
   it('refreshes the `t`/`l` identity when the config, the tables or the locale change', async () => {
     const instance = new i18n({ parser: valueParser, log, initLocale: 'en' });
 
@@ -3127,6 +3147,236 @@ describe('i18n instance', () => {
 
     expect(instance.t).not.toBe(localeT);
     expect(instance.l).not.toBe(localeL);
+  });
+
+  it.skipIf(!effectsRun)('gives a read nothing tracks the `t` and the `l` an effect holds', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'cs', translations: { en: { greeting: 'Hello' }, cs: { farewell: 'Nashle' } } });
+    const held: unknown[][] = [];
+    const stop = effect(() => { held.push([instance.t, instance.l]); });
+    const steps: (() => void | Promise<unknown>)[] = [
+      () => {},
+      () => instance.loadTranslations('en', '/'),
+      () => instance.addTranslations({ en: { greeting: 'Hi' } }),
+      () => instance.addTranslations({ cs: { farewell: 'Ahoj' } }),
+      () => instance.addTranslations({ de: { greeting: 'Hallo' } }),
+      () => instance.setLocale('de'),
+      () => instance.loadConfig({ parser: valueParser, log, translations: { de: { greeting: 'Servus' } } }),
+    ];
+    const read: unknown[][] = [];
+
+    for (const step of steps) {
+      await step();
+      flushSync();
+
+      const [t, l] = held.at(-1) ?? [];
+
+      expect(instance.t).toBe(t);
+      expect(instance.l).toBe(l);
+      read.push([t, l]);
+    }
+
+    stop();
+
+    // Whether each step kept `t` and `l`: the activation writes no table, and
+    // the write to `de` reaches `t` only once `de` is active.
+    expect(read.slice(1).map(([t, l], step) => [t === read[step][0], l === read[step][1]])).toEqual([
+      [false, true], [false, false], [false, false], [true, false], [false, true], [false, false],
+    ]);
+  });
+
+  it.skipIf(effectsRun)('shows every write of an instance created while a component renders on a server', async () => {
+    // Its client compile reads `window` as it is imported.
+    const { default: Created } = await import('../components/Created.svelte');
+    let created: any;
+
+    void render(Created, {
+      props: {
+        create: () => {
+          created = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+          created.addTranslations({ en: { farewell: 'Bye' } });
+        },
+      },
+    }).body;
+
+    expect(created.translations).toEqual({ en: { greeting: 'Hello', farewell: 'Bye' } });
+    expect(created.rawTranslations).toEqual({ en: { greeting: 'Hello', farewell: 'Bye' } });
+
+    await created.loadTranslations('en', '/');
+    created.addTranslations({ en: { question: 'How?' } });
+
+    expect(['greeting', 'farewell', 'question'].map((key) => created.t(key))).toEqual(['Hello', 'Bye', 'How?']);
+    expect(created.snapshot()).toEqual({ en: { greeting: 'Hello', farewell: 'Bye', question: 'How?' } });
+  });
+
+  describe.skipIf(!effectsRun)('follows a locale whose first table the effect itself wrote', () => {
+    it.each<[string, (instance: any, held: any) => unknown]>([
+      ['t', (instance) => instance.t('greeting')],
+      ['a destructured t', (_, { t }) => t('greeting')],
+      ['l', (instance) => instance.l('cs', 'greeting')],
+      ['a destructured l', (_, { l }) => l('cs', 'greeting')],
+      ['translations', (instance) => instance.translations.cs.greeting],
+    ])('through `%s`', async (_, read) => {
+      const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'cs', translations: { en: { farewell: 'Bye' } } });
+
+      await instance.loadTranslations('en', '/');
+
+      const { t, l } = instance;
+      const seen: unknown[] = [];
+      let written = false;
+      const stop = effect(() => {
+        if (!written) instance.addTranslations({ cs: { greeting: '1' } });
+
+        written = true;
+        seen.push(read(instance, { t, l }));
+      });
+
+      flushSync();
+      instance.addTranslations({ cs: { greeting: '2' } });
+      flushSync();
+      stop();
+
+      expect(seen.at(-1)).toBe('2');
+    });
+  });
+
+  it.skipIf(!effectsRun)('follows the fallback an effect first wrote through a `t` destructured before any locale was active', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: 'cs', translations: { en: { farewell: 'Bye' } } });
+    const { t } = instance;
+
+    await instance.loadTranslations('en', '/');
+
+    const seen: unknown[] = [];
+    let written = false;
+    const stop = effect(() => {
+      if (!written) instance.addTranslations({ cs: { greeting: '1' } });
+
+      written = true;
+      seen.push(t('greeting'));
+    });
+
+    instance.addTranslations({ cs: { greeting: '2' } });
+    flushSync();
+    stop();
+
+    expect(seen.at(-1)).toBe('2');
+  });
+
+  it.skipIf(!effectsRun).each<[string, (instance: any) => string]>([
+    ['translations', (instance) => instance.translations.en.greeting],
+    ['rawTranslations', (instance) => instance.rawTranslations.en.greeting],
+    ['t', (instance) => instance.t('greeting')],
+    ['l', (instance) => instance.l('en', 'greeting')],
+  ])('keeps `%s` followed once the component that made the instance is gone', async (_, read) => {
+    let instance: any;
+    const unmount = root(() => {
+      instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+    });
+
+    await instance.loadTranslations('en', '/');
+    unmount();
+
+    const seen: string[] = [];
+    const stop = effect(() => { seen.push(read(instance)); });
+
+    ['Hi', 'Hey'].forEach((greeting) => {
+      instance.addTranslations({ en: { greeting } });
+      flushSync();
+    });
+    stop();
+
+    expect(seen).toEqual(['Hello', 'Hi', 'Hey']);
+  });
+
+  describe.skipIf(!effectsRun)('leaves alone the reaction that made the instance and writes it', () => {
+    const readers: [string, (instance: any) => unknown][] = [
+      ['t', (instance) => instance.t('greeting')],
+      ['l', (instance) => instance.l('en', 'greeting')],
+      ['translations', (instance) => instance.translations.en?.greeting],
+      ['locales', (instance) => instance.locales.includes('en') && instance.l('en', 'greeting')],
+    ];
+
+    it.each(readers)('an effect that reads `%s` between its writes', async (name, read) => {
+      const seen: unknown[] = [];
+      let runs = 0;
+      let delivered = 0;
+      let instance: any;
+      const stop = effect(() => {
+        // A second run is the failure: it would make another instance.
+        if ((runs += 1) > 1) return;
+
+        instance = new i18n({ parser: valueParser, log, loaders: [{ locale: 'en', namespace: 'ns', loader: async () => ({ loaded: `${delivered += 1}` }) }] });
+        read(instance);
+        instance.addTranslations({ en: { greeting: 'Hello' } });
+        seen.push(read(instance));
+        instance.addTranslations({ en: { greeting: 'Hi' } });
+        seen.push(read(instance));
+        void instance.loadTranslations('en', '/');
+        read(instance);
+      });
+
+      await vi.waitFor(() => expect(instance.translations.en).toMatchObject({ 'ns.loaded': '1' }));
+      flushSync();
+      stop();
+
+      expect(seen.at(-1)).toBe(name === 't' ? '' : 'Hi');
+      expect({ runs, delivered }).toEqual({ runs: 1, delivered: 1 });
+    });
+
+    it.each(readers.slice(1))('a derived that reads `%s`, whose instance an effect follows', (_, read) => {
+      let made = 0;
+      const holder = derived(() => {
+        const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' } } });
+
+        made += 1;
+        read(instance);
+
+        return instance;
+      });
+      const seen: unknown[] = [];
+      const stop = effect(() => { seen.push(read(holder.current)); });
+
+      holder.current.addTranslations({ en: { greeting: 'Hi' } });
+      flushSync();
+      stop();
+
+      expect(seen).toEqual(['Hello', 'Hi']);
+      expect(made).toBe(1);
+    });
+  });
+
+  it.skipIf(!effectsRun)('gives a derived read outside an effect every later write', async () => {
+    const instance = new i18n({ parser: valueParser, log, translations: { en: { greeting: 'Hello' }, de: { greeting: 'Hallo' } } });
+
+    await instance.loadTranslations('de', '/');
+
+    const read = derived(() => [instance.translations.de.greeting, instance.rawTranslations.de.greeting, instance.t('greeting'), instance.l('de', 'greeting')]);
+
+    expect(read.current).toEqual(['Hallo', 'Hallo', 'Hallo', 'Hallo']);
+    expect(instance.locales).toEqual(['en', 'de']);
+
+    instance.addTranslations({ de: { greeting: 'Servus' }, fr: { greeting: 'Salut' } });
+
+    expect(read.current).toEqual(['Servus', 'Servus', 'Servus', 'Servus']);
+    expect(instance.locales).toEqual(['en', 'de', 'fr']);
+  });
+
+  it.skipIf(!collectGarbage)('keeps no replaced table alive where two locales fall back to each other', async () => {
+    const instance = new i18n({ parser: valueParser, log, fallbackLocale: { en: ['de'], de: ['en'] }, translations: { en: { greeting: 'Hello' }, de: { greeting: 'Hallo' } } });
+    const replaced: WeakRef<object>[] = [];
+
+    for (let round = 0; round < 20; round += 1) {
+      for (const locale of ['en', 'de']) {
+        replaced.push(new WeakRef(instance.translations[locale]));
+        instance.addTranslations({ [locale]: { greeting: `${round}` } });
+        await instance.loadTranslations(locale, '/');
+        void instance.t;
+      }
+    }
+
+    await collectGarbage?.();
+
+    // The last few may still be on the stack or in a pending reaction.
+    expect(replaced.filter((table) => table.deref()).length).toBeLessThan(6);
   });
 
   it('keeps destructured `t`/`l` translating against live state', async () => {

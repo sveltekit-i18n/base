@@ -6,7 +6,6 @@ import { builtinEnvironments } from 'vitest/runtime';
 
 import { collect, timeAsync } from './collect.js';
 import { loaders, log, n, parser, table } from './data.js';
-import Page from './Page.svelte';
 
 const record = collect(import.meta.filename);
 
@@ -15,6 +14,10 @@ const KEYS = 10_000;
 // A DOM for this file alone: as the environment of the file, it would resolve
 // the modules for a browser, and the rows could not be written.
 const dom = await builtinEnvironments['happy-dom'].setup(globalThis, {});
+
+// Imported once the DOM is there: a compiled component reads `window` as its
+// module is evaluated.
+const { default: Page } = await import('./Page.svelte');
 
 afterAll(() => dom.teardown(globalThis));
 
