@@ -13,13 +13,13 @@ export const SRC = fileURLToPath(new URL('./src/', import.meta.url));
 // target by condition. The suite resolves each to the source it is built from,
 // by the conditions of the compile it runs in. The map is the one of the tree
 // `src` belongs to: a tree the benchmark measures against this one may name
-// its files otherwise.
+// its files otherwise, or state `default` as a plain path.
 export const sourceImports = (generate: Generate, src: string) => {
-  const { imports } = JSON.parse(readFileSync(resolve(src, '../package.json'), 'utf8')) as { imports: Record<string, { browser: string; default: string }> };
+  const { imports } = JSON.parse(readFileSync(resolve(src, '../package.json'), 'utf8')) as { imports: Record<string, { browser: string; default: string | { default: string } }> };
 
   return Object.entries(imports).map(([find, { browser, default: fallback }]) => ({
     find,
-    replacement: resolve(src, (generate === 'client' ? browser : fallback).replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')),
+    replacement: resolve(src, (generate === 'client' ? browser : typeof fallback === 'string' ? fallback : fallback.default).replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')),
   }));
 };
 
